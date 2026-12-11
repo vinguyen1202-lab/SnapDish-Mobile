@@ -872,9 +872,13 @@ async function testReceiptAIConnection(endpoint,accessCode,request=window.fetch.
 }
 function setupReceiptScanner(){
  const input=$('receiptPhoto'),raw=$('receiptText'),date=$('receiptDate'),scan=$('scanReceipt'),select=$('selectReceiptCandidates'),endpoint=$('receiptAIEndpoint'),code=$('receiptAICode');
- const connect=$('testReceiptAIConnection'),connection=$('receiptAIConnectionStatus'),remember=$('receiptAIRemember'),forget=$('forgetReceiptAIConnection'),settings=$('receiptAISettings');
+ const connect=$('testReceiptAIConnection'),connection=$('receiptAIConnectionStatus'),feedback=$('receiptAIConnectionFeedback'),remember=$('receiptAIRemember'),forget=$('forgetReceiptAIConnection'),settings=$('receiptAISettings');
  const official='https://snapdish-receipt-ai.onrender.com',key='snapdish-receipt-ai-trusted-v13';
- const showConnection=(message,state='idle')=>{connection.textContent=message;connection.className='ai-connection-status '+state};
+ const showConnection=(message,state='idle')=>{
+  for(const target of [connection,feedback]){target.textContent=message;target.className='ai-connection-status '+state}
+  connect.textContent=state==='pending'?'Connecting…':state==='success'?'Connected — Test again':'Connect & Test';
+  connect.setAttribute('aria-busy',state==='pending'?'true':'false');
+ };
  const dropSaved=()=>{try{localStorage.removeItem(key)}catch{store(key,null)}};
  const trusted=read(key,null);
  endpoint.value=read('snapdish-receipt-ai-endpoint-v12','')||official;

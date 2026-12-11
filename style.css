@@ -42,3 +42,5 @@ html{background:#f2f6ee}body{padding-top:env(safe-area-inset-top);overscroll-beh
 .ai-connection-status{padding:12px;border:1px solid var(--line);background:#f4f7f1;border-radius:10px;font-size:14px;line-height:1.5;margin:10px 0}.ai-connection-status.success{background:#e7f4e6;color:#205b36;border-color:#a9cfab;font-weight:650}.ai-connection-status.error{background:#fff0ed;color:#852c20;border-color:#e5b7ad}.ai-connection-status.pending{background:#fff7e6;color:#725116;border-color:#e3d1a3}#testReceiptAIConnection{width:100%;margin-top:8px}
 
 .receipt-remember{display:flex;align-items:flex-start;gap:10px;margin:12px 0;line-height:1.4}.receipt-remember input[type=checkbox]{width:20px;height:20px;flex:none;margin:0}#scanReceipt{width:100%;margin-top:12px}#forgetReceiptAIConnection{margin-top:8px}
+
+#receiptAIConnectionFeedback{margin:8px 0 12px;overflow-wrap:anywhere}#testReceiptAIConnection[aria-busy=true]{opacity:1;background:#406b55;color:#fff;cursor:wait}
