@@ -560,13 +560,13 @@ function buildWeeklyDraft(recipes,start){
  for(let n=0;n<7;n++){
   const date=addDays(start,n);if(date<day()||entries.some(m=>m.date===date))continue;
   const stock=stockForDate(date,available);
-  const choices=pool.filter(m=>dateMatches(m,stock).length>0&&passesPreferences(m,stock)).map(m=>{
+  const choices=pool.filter(m=>passesPreferences(m,stock)&&(!m.packageSpecific||dateMatches(m,stock).some(i=>m.ingredients[0]&&matchIngredient(i.name,m.ingredients[0].name)))).map(m=>{
    const matched=dateMatches(m,stock),priority=urgent.filter(i=>matched.includes(i)&&!covered.has(i));
    return {m,matched,priority};
   });
   choices.sort((a,b)=>{
    if(p.prioritizeSoon)for(const deadline of deadlines){const diff=b.priority.filter(i=>i.date===deadline).length-a.priority.filter(i=>i.date===deadline).length;if(diff)return diff;}
-   return Number(used.has(nameKey(a.m.title)))-Number(used.has(nameKey(b.m.title)))||missingCount(a.m,stock)-missingCount(b.m,stock)||personalizationScore(b.m)-personalizationScore(a.m)||(recipeTime(a.m)??999)-(recipeTime(b.m)??999)||a.m.title.localeCompare(b.m.title);
+   return Number(b.matched.length>0)-Number(a.matched.length>0)||Number(used.has(nameKey(a.m.title)))-Number(used.has(nameKey(b.m.title)))||missingCount(a.m,stock)-missingCount(b.m,stock)||personalizationScore(b.m)-personalizationScore(a.m)||(recipeTime(a.m)??999)-(recipeTime(b.m)??999)||a.m.title.localeCompare(b.m.title);
   });
   const choice=choices[0];if(!choice)continue;const {m,matched,priority}=choice,repeated=used.has(nameKey(m.title));
   used.add(nameKey(m.title));for(const i of matched)covered.add(i);
@@ -584,7 +584,7 @@ function drawWeeklyDraft(){
  const box=$('weeklyDraft');box.replaceChildren();
  for(const row of weeklyDraft){const m=row.meal,c=el('input');c.type='checkbox';c.checked=row.selected;c.onchange=()=>{row.selected=c.checked;$('saveWeekly').disabled=!weeklyDraft.some(x=>x.selected)};
  const label=el('label',undefined,'check');label.append(c,el('strong',new Date(row.date+'T12:00:00').toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'})+' | '+m.title+(row.repeated?' (repeat recipe)':'')));const card=el('article',undefined,'meal'),stock=stockForDate(row.date),missing=m.ingredients.filter(i=>!stock.some(p=>matchIngredient(p.name,i.name)));
- card.append(label,el('p',(m.sourceProvider==='Forkue'?'Online recipe':'Offline recipe')+' | '+(m.ingredients.length-missing.length)+' of '+m.ingredients.length+' ingredients matched for this day','recipe-meta'),el('p','Use: '+row.matched.join(', '),'muted'));
+ card.append(label,el('p',(m.sourceProvider==='Forkue'?'Online recipe':'Offline recipe')+' | '+(m.ingredients.length-missing.length)+' of '+m.ingredients.length+' ingredients matched for this day','recipe-meta'),el('p',row.matched.length?'Use: '+row.matched.join(', '):'Shopping needed: no pantry ingredients confirmed for this day.','muted'));
  if(row.priority.length)card.append(el('p','Prioritized to use soon: '+row.priority.map(i=>i.name+' (review by '+i.date+')').join(', '),'priority-mark'));
  if(missing.length)card.append(el('p','Buy or review: '+missing.map(i=>i.name).join(', '),'muted'));
  card.append(onlineCard({...m,ingredients:m.ingredients.map(i=>({...i,inPantry:!missing.includes(i)})),cuisine:m.cuisine||'Local recipe',category:m.category||'Meal',matched:m.ingredients.length-missing.length,missing:missing.length},row.date));box.append(card)}
@@ -594,17 +594,30 @@ function drawWeeklyDraft(){
 async function generateWeekly(){
  if(weeklyBusy)return;const start=planningWeek();$('planStart').value=start;
  if(!nextOpenDay(start))return status('weeklyStatus','No open future days in this week. Choose Next week.');
- if(!eligiblePantry().length)return status('weeklyStatus','Confirm storage details for at least one saved pantry ingredient first. Held items are not used.');
+ if(!eligiblePantry().length&&Number(prefs().maxMissing)===0)return status('weeklyStatus','No eligible pantry ingredients for pantry-only planning. Review storage details or change Shopping preference in Recipes. Held items are not used.');
  weeklyBusy=true;$('generateWeekly').disabled=true;$('saveWeekly').disabled=true;weeklyDraft=[];drawWeeklyDraft();weeklyBase=start;weeklyContext=weeklyKey();
  const pool=[],seen=new Set(),selectedCuisine=$('cuisine').value||'Any',add=items=>{for(const m of items||[]){if(!m?.title||!Array.isArray(m.ingredients)||!m.ingredients.length||seen.has(nameKey(m.title))||(selectedCuisine!=='Any'&&nameKey(m.cuisine||'')!==nameKey(selectedCuisine)))continue;seen.add(nameKey(m.title));pool.push(m)}};add(favoriteRecipes);
- let source='';try{
-  status('weeklyStatus','Finding recipes that match your saved groceries...');
-  const local=await fetch('/api/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inventory:pantry,confirmed:true,restrictions:$('restrictions').value,prior_titles:[],preferences:{maxMinutes:Number(prefs().maxTime),simple:prefs().mealStyle==='simple'}})});if(local.ok)add((await local.json()).meals);
-  const searches=selectedCuisine==='Any'?preferredCuisines().map(cuisine=>({cuisine,page:1})):[];for(let page=1;searches.length<3;page++)searches.push({cuisine:selectedCuisine,page});const ended=new Set();for(const q of searches){if(ended.has(q.cuisine))continue;const r=await fetch('/api/online-recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inventory:pantry,restrictions:$('restrictions').value,recommend:true,cuisine:q.cuisine,page:q.page})});if(!r.ok)continue;const d=await r.json();add(d.recipes);source=d.fallbackReason?'Online unavailable; used offline fallback. ':'Online discovery included. ';if(!d.hasMore)ended.add(q.cuisine);}
- }catch(e){source='Discovery could not finish; using available recipes. ';}
- finally{weeklyBusy=false;$('generateWeekly').disabled=false;}
+ let source='',onlineOk=false,onlineIssue='';
+ try{
+  status('weeklyStatus','Preparing offline recipes and checking online discovery...');
+  const body={inventory:pantry,restrictions:$('restrictions').value,cuisine:selectedCuisine};
+  const post=(path,data)=>fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  // Always build a full local pool first, independently of online availability or inventory coverage.
+  try{let r=await post('/api/weekly-local',body);if(!r.ok)r=await post('/api/weekly-local',{...body,inventory:[]});if(r.ok)add((await r.json()).recipes);}catch{}
+  // Online search is optional: a network or provider failure never discards local choices.
+  if(eligiblePantry().length){
+   const searches=selectedCuisine==='Any'?preferredCuisines().map(cuisine=>({cuisine,page:1})):[];for(let page=1;searches.length<3;page++)searches.push({cuisine:selectedCuisine,page});
+   const ended=new Set();for(const q of searches){if(ended.has(q.cuisine))continue;
+    try{const r=await post('/api/online-recipes',{...body,recommend:true,cuisine:q.cuisine,page:q.page});const d=await r.json();
+     if(!r.ok){onlineIssue=d.error||'Recipe request failed';break;}
+     add(d.recipes);if(d.fallbackReason){onlineIssue=d.fallbackReason;break;}onlineOk=true;if(!d.hasMore)ended.add(q.cuisine);
+    }catch(e){onlineIssue='Connection failed';break;}
+   }
+  }
+  source=onlineOk?'Online discovery and offline recipes included. ':onlineIssue?'Online unavailable ('+onlineIssue+'); offline recipes included. ':'Offline recipes included. ';
+ }finally{weeklyBusy=false;$('generateWeekly').disabled=false;}
  if(weeklyContext!==weeklyKey())return status('weeklyStatus','Pantry, filters or plan changed. Generate again.');
- weeklyDraft=buildWeeklyDraft(pool,start);drawWeeklyDraft();const uncovered=prefs().prioritizeSoon?weeklyUrgentStock(start).filter(i=>!coveredByPlan(i,mealPlan)&&!weeklyDraft.some(r=>r.date<i.date&&r.matched.some(n=>matchIngredient(n,i.name)))):[];status('weeklyStatus',source+weeklyDraft.length+' meal(s) assigned in Monday-Sunday order, one per open future day. Earlier review dates are prioritized when enabled, followed by pantry matches and your taste preferences. Review and save selected meals. If variety is limited, repeats are labeled. Existing days stay untouched. Unmatched days stay open; quantities and storage must be checked.'+(uncovered.length?' Not assigned before review: '+uncovered.map(i=>i.name+' ('+i.date+')').join(', ')+'. Check these items separately.':''));
+ weeklyDraft=buildWeeklyDraft(pool,start);drawWeeklyDraft();const uncovered=prefs().prioritizeSoon?weeklyUrgentStock(start).filter(i=>!coveredByPlan(i,mealPlan)&&!weeklyDraft.some(r=>r.date<i.date&&r.matched.some(n=>matchIngredient(n,i.name)))):[];const shoppingOnly=weeklyDraft.filter(r=>!r.matched.length).length;status('weeklyStatus',source+(weeklyDraft.length?weeklyDraft.length+' meal(s) ready to review and save. '+(shoppingOnly?shoppingOnly+' day(s) need shopping because no eligible pantry item matches. ':'')+'One per open future day, Monday-Sunday. Existing days remain unchanged. Check quantities and storage before cooking. ':'No meals fit your selected cuisine, time, or shopping limits. Try Any cuisine, a longer cooking time, or allow missing ingredients in Recipes. ')+(uncovered.length?' Not assigned before review: '+uncovered.map(i=>i.name+' ('+i.date+')').join(', ')+'. Check these items separately.':''));
 }
 function saveWeekly(){
  if(weeklyBusy||weeklyContext!==weeklyKey())return status('weeklyStatus','Pantry or plan changed. Generate again.');
