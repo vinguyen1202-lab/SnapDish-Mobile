@@ -50,6 +50,54 @@ function storageSuggestion(name,product){
  if(/\bmilk\b|\byogurt\b|\bcheese\b|\bperishable\b/.test(n))return {location:'fridge',type:'unknown',text:'Possibly refrigerated. Check the label; use a manual review date if no exact federal category applies.'};
  return {location:'unknown',type:'unknown',text:'Storage is not established by barcode. Check package instructions and select the actual location.'}
 }
+// Suggestions are deterministic and conservative: barcode metadata is not evidence of actual storage.
+function smartStorageProposal(i){
+ if(!i.hold||i.sample||i.quantity===0)return null;
+ const product=(i.productConfirmed&&matchingProduct(i.barcode,i.product))?i.product:null;
+ const n=(i.name+' '+(product?.category||'')+' '+(product?.description||'')).toLowerCase();
+ const simple=i.name.trim().toLowerCase();
+ let location='unknown',type='unknown';
+ if(/\bfrozen\b|\bkeep frozen\b/.test(n)){location='freezer'}
+ else if(!/refrigerat|keep cold|perishable/.test(n)&&(/\bshelf.stable\b|\bdry pasta\b|\buncooked rice\b/.test(n)||/^(dry rice|rice|dry pasta|dried beans|dried lentils|flour|sugar)$/.test(simple))){location='pantry'}
+ else if(!/\b(cooked|prepared|smoked|breaded|blackened|salad|soup|sandwich|deli|sausage|seasoned|marinated|ready.to.eat|canned)\b/.test(n)){
+  if(/\braw (chicken|turkey|poultry)\b/.test(n)||/^(chicken|chicken breast|chicken thighs|turkey)$/.test(simple))type='poultry';
+  else if(/\b(?:raw )?ground (beef|pork|turkey|chicken|meat)\b/.test(n))type='ground';
+  else if(/\b(raw shell eggs|fresh eggs)\b/.test(n)||/^(eggs|shell eggs)$/.test(simple))type='eggs';
+  else if(/\b(raw|fresh) (salmon|tilapia|cod|trout|fish|finfish)\b/.test(n))type='fish';
+  if(type!=='unknown')location='fridge';
+ }
+ if(location==='unknown'&&i.storageLocation==='fridge'&&i.storageType!=='unknown'&&i.basis===storageRules[i.storageType]?.[3]){location='fridge';type=i.storageType}
+ if(location==='unknown'&&/\b(refrigerated|keep refrigerated|keep cold|yogurt|milk|cheese)\b/.test(n)&&!/shelf.stable|powder|dried|non.refrigerated|canned/.test(n)){location='fridge';type='unknown'}
+ // Never silently override conflicting user-entered storage settings.
+ if(i.verified||i.storageLocation&&i.storageLocation!=='unknown'&&i.storageLocation!==location)return null;
+ if(location==='unknown')return null;
+ const basis=location==='fridge'?storageRules[type][3]:'manual';
+ const recorded=validDay(i.recorded)&&i.recorded<=day()?i.recorded:day();
+ const labelDate=i.labelDate||'';
+ return {location,type,basis,recorded,labelDate,review:location==='fridge'?(type==='unknown'?labelDate:addDays(recorded,storageRules[type][1])):labelDate||addDays(day(),7)};
+}
+function applySmartStorage(i,proposal,recorded,review){
+ if(!proposal||!validDay(recorded)||recorded>day()||!validDay(review))return null;
+ const labelDate=proposal.basis==='manual'?(i.labelDate&&i.labelDate<review?i.labelDate:review):i.labelDate||'';
+ const next=evaluateStorage({...i,storageLocation:proposal.location,storageType:proposal.type,basis:proposal.basis,recorded,labelDate,verified:true});
+ if(next.hold||!next.date||next.date<=day())return null;
+ return next;
+}
+function drawSmartStorage(){
+ const area=$('smartStorage'),list=$('smartStorageList'),button=$('smartStorageSave');list.replaceChildren();
+ const pending=draft.filter(i=>i.hold&&!i.sample&&i.quantity!==0);area.hidden=!pending.length;button.disabled=true;
+ if(!pending.length)return;
+ const rows=[];for(const i of pending){const p=smartStorageProposal(i);if(!p)continue;
+  const row=el('div',undefined,'smart-storage-row'),check=el('input'),date=el('input'),review=el('input'),hint=el('p','','muted');check.type='checkbox';date.type='date';date.max=day();date.value=p.recorded;review.type='date';review.value=p.review;
+  const locationLabel=({fridge:'Refrigerator',freezer:'Freezer',pantry:'Room-temperature pantry'})[p.location];
+  const label=el('label',undefined,'check');label.append(check,el('span','I confirm '+i.name+' — '+locationLabel+(p.location==='fridge'&&p.type!=='unknown'?' / '+storageRules[p.type][0]:'')+'. The actual date, storage conditions and package instructions agree.'));
+  const redraw=()=>{if(p.basis!=='manual'){const rule=storageRules[p.type];const calculated=addDays(date.value,rule[1]);review.value=i.labelDate&&i.labelDate<calculated?i.labelDate:calculated;review.disabled=true;hint.textContent='Suggested review by '+review.value+' (federal refrigerated guidance; not a safety guarantee). Confirm the actual '+p.basis+' date, not just the scan date.'}else if(p.location==='fridge'){hint.textContent='No exact refrigerated category identified. Enter a package-supported review date and verify the storage instructions.'}else{hint.textContent='App check-in reminder, not an expiration date. Confirm appropriate continuous storage and use an earlier package date if applicable. Unopened shelf-stable foods only for pantry storage.'}button.disabled=!rows.some(r=>r.check.checked);};
+  date.onchange=review.onchange=()=>{check.checked=false;redraw()};check.onchange=()=>{button.disabled=!rows.some(r=>r.check.checked)};
+  row.append(el('strong',i.name),el('p',locationLabel+' • '+(p.basis==='manual'?'Check package / quality':'Suggested '+storageRules[p.type][0]),'recipe-meta'),field(p.basis==='manual'?'Recorded date (scan or purchase)':p.basis[0].toUpperCase()+p.basis.slice(1)+' date (confirm actual)',date),field(p.location==='fridge'&&p.type==='unknown'?'Package-supported review date (required)':'Review by',review),hint,label);rows.push({i,p,check,date,review});list.append(row);redraw();
+ }
+ const unknown=pending.length-rows.length;if(unknown)list.append(el('p',unknown+' ingredient(s) cannot be classified confidently. Open their storage details below; they remain on hold.','muted'));
+ button.onclick=()=>{if(busy)return;const selected=rows.filter(r=>r.check.checked);if(!selected.length)return;const next=selected.map(r=>applySmartStorage(r.i,r.p,r.date.value,r.review.value));if(next.some(x=>!x)){status('smartStorageStatus','Check the actual dates. A past or invalid review date cannot be used.');return}selected.forEach((r,n)=>Object.assign(r.i,next[n]));drawDraft();$('confirm').checked=true;$('save').onclick()};
+}
 function productImage(data,cls){if(!data?.image)return null;try{const u=new URL(data.image);if(u.protocol!=='https:'||u.hostname!=='images.openfoodfacts.org'||u.port||u.username||u.password)return null;const img=el('img',undefined,cls);img.src=u.href;img.alt='Catalog package photo of '+data.name;img.loading='lazy';img.referrerPolicy='no-referrer';img.onerror=()=>{img.hidden=true};return img}catch{return null}}
 const kitchenSnapshot=read('snapdish-kitchen-v7',null);
 const pendingDraft=read('snapdish-pending-draft-v8',null);
@@ -84,7 +132,7 @@ function stats(){
 }
 function pantryState(i){return i.quantity===0?'empty':i.hold||(i.date&&i.date<=day())?'review':'ready'}
 let editingPantry=Array.isArray(pendingDraft);
-function dirty(){ editingPantry=true;const persisted=store('snapdish-pending-draft-v8',draft); $('confirm').checked=false;status('draftStatus',draft.length+' draft ingredients. '+(persisted?'Save after review.':'Draft memory unavailable; do not close this tab.'));controls();}
+function dirty(){ editingPantry=true;const persisted=store('snapdish-pending-draft-v8',draft); $('confirm').checked=false;status('draftStatus',draft.length+' draft ingredients. '+(persisted?'Save after review.':'Draft memory unavailable; do not close this tab.'));drawSmartStorage();controls();}
 let openPantryName='';
 function drawDraft(markDirty=true){
  const box=$('inventory');box.replaceChildren();
@@ -122,7 +170,7 @@ function drawDraft(markDirty=true){
   }
   if(knownStock(i)&&i.quantity>0)storage.append(discardControl(i));if(pantry.some(p=>p.id===i.id))row.append(lifecycleControls(i));box.append(row);
  });
- if(!shown)box.append(el('p','No ingredients in this view. Choose another filter or add an ingredient.','muted'));openPantryName='';if(markDirty)dirty();else if(!editingPantry)status('draftStatus',draft.length+' saved ingredient(s). Tap an item to edit.');
+ if(!shown)box.append(el('p','No ingredients in this view. Choose another filter or add an ingredient.','muted'));openPantryName='';if(markDirty)dirty();else{drawSmartStorage();if(!editingPantry)status('draftStatus',draft.length+' saved ingredient(s). Tap an item to edit.');}
 }
 $('addForm').onsubmit=e=>{e.preventDefault();if(busy)return;const name=$('ingredient').value.trim();if(!name)return;if(draft.length>=30)return status('pantryStatus','Maximum 30 ingredients.');if(draft.some(i=>nameKey(i.name)===nameKey(name)))return status('pantryStatus','That ingredient is already in the draft.');draft.push(newItem(name));openPantryName=name;$('pantryFilter').value='all';$('ingredient').value='';drawDraft()};
 $('sample').onclick=()=>{if(draft.length&&!confirm('Replace the unsaved draft with sample ingredients?'))return;draft=['Rice','Spinach','Carrots','Chickpeas','Lemon'].map(name=>({name,date:'',sample:true}));$('pantryFilter').value='all';drawDraft()};
@@ -138,7 +186,7 @@ $('save').onclick=()=>{
  cacheConfirmedProducts(pantry);
  draft=pantry.map(i=>({...i}));editingPantry=false;store('snapdish-pending-draft-v8',null);$('confirm').checked=false;drawDraft(false);resetRecipes();resetOnline();drawPlanner();drawInsights();status('pantryStatus','Pantry changes saved on this device.');selectRecipeMode('online');stats();$('recipeSaveNotice').hidden=false;updateRecipeSaveNotice();navigate('recipes');
 };
-function providerChanged(){$('provider').value='demo';status('privacy','Offline curated recipe mode. AI photo and receipt recognition are not included in this mobile prototype.');controls()}
+function providerChanged(){$('provider').value='demo';status('privacy','Offline curated recipe mode. General food photo AI is not included; receipt text recognition is available in Scan.');controls()}
 $('provider').onchange=()=>{if($('provider').value==='claude'&&(!cloud||!confirm('Enable paid cloud requests for this session?')))$('provider').value='demo';providerChanged()};
 function selectPhoto(input){if(photoUrl)URL.revokeObjectURL(photoUrl);chosenPhoto=input.files[0]||null;const other=input===$('photo')?$('camera'):$('photo');other.value='';if(chosenPhoto){photoUrl=URL.createObjectURL(chosenPhoto);$('preview').src=photoUrl;$('preview').hidden=false}else{$('preview').hidden=true;photoUrl=null}lastPrediction=null;drawEvaluation();drawCandidates();controls()}
 $('photo').onchange=()=>selectPhoto($('photo'));
@@ -146,8 +194,8 @@ $('camera').onchange=()=>selectPhoto($('camera'));
 function drawCandidates(){
  const box=$('candidates');box.replaceChildren();
  if(candidates.length)box.append(el('h3','Review proposed ingredients'));
- candidates.forEach((c,n)=>{const row=el('div',undefined,'candidate'),check=el('input'),wrap=el('div'),name=el('input');check.type='checkbox';check.checked=c.selected;check.setAttribute('aria-label','Select candidate '+(n+1));check.onchange=()=>{c.selected=check.checked;controls()};name.value=c.name;name.maxLength=80;name.setAttribute('aria-label','Candidate name '+(n+1));name.oninput=()=>{c.name=name.value;saveScanInbox()};wrap.append(name,el('p',c.confidence+' confidence | '+(c.recorded||scanRecorded)+' | '+c.location+' | '+c.visual_evidence,'muted'));if(c.barcode){wrap.append(productCard(c),barcodeQuantityControl(c));const duplicate=duplicateDraft(c);if(duplicate)wrap.append(duplicateControl(c,duplicate))}if(!c.barcode&&(c.purchase_date||c.quantity!=null))wrap.append(el('p','Receipt evidence: '+(c.purchase_date||'date unknown')+' | '+(c.quantity==null?'quantity unknown':c.quantity+' '+c.unit)+' — verify before saving.','notice'));const dismiss=el('button','Dismiss','subtle dismiss');dismiss.type='button';dismiss.onclick=()=>{candidates=candidates.filter(x=>x!==c);saveScanInbox();drawCandidates()};row.append(check,wrap,dismiss);box.append(row)});
- $('approve').hidden=!candidates.length;saveScanInbox();controls()
+ candidates.forEach((c,n)=>{const row=el('div',undefined,'candidate'),check=el('input'),wrap=el('div'),name=el('input');check.type='checkbox';check.checked=c.selected;check.setAttribute('aria-label','Select candidate '+(n+1));check.onchange=()=>{c.selected=check.checked;controls()};name.value=c.name;name.maxLength=80;name.setAttribute('aria-label','Candidate name '+(n+1));name.oninput=()=>{c.name=name.value;saveScanInbox()};wrap.append(name,el('p',c.confidence+' confidence | '+(c.recorded||scanRecorded)+' | '+c.location+' | '+c.visual_evidence,'muted'));if(c.barcode){wrap.append(productCard(c),barcodeQuantityControl(c));const duplicate=duplicateDraft(c);if(duplicate)wrap.append(duplicateControl(c,duplicate))}if(c.location==='Grocery receipt')wrap.append(receiptReviewFields(c));else if(!c.barcode&&(c.purchase_date||c.quantity!=null))wrap.append(el('p','Receipt evidence: '+(c.purchase_date||'date unknown')+' | '+(c.quantity==null?'quantity unknown':c.quantity+' '+c.unit)+' — verify before saving.','notice'));const dismiss=el('button','Dismiss','subtle dismiss');dismiss.type='button';dismiss.onclick=()=>{candidates=candidates.filter(x=>x!==c);saveScanInbox();drawCandidates()};row.append(check,wrap,dismiss);box.append(row)});
+ $('approve').hidden=!candidates.length;$('selectReceiptCandidates').hidden=!candidates.some(c=>c.location==='Grocery receipt');saveScanInbox();controls()
 }
 $('approve').onclick=()=>{
  if(busy)return;let count=0,duplicates=0;const remaining=[];
@@ -744,6 +792,80 @@ function drawRestock(){
  const box=$('restockList'),items=restockItems();box.replaceChildren();for(const i of items){const label=el('label',undefined,'check'),c=el('input');c.type='checkbox';c.checked=restockChecked.includes(nameKey(i.name));c.onchange=()=>{const k=nameKey(i.name);restockChecked=c.checked?[...new Set([...restockChecked,k])]:restockChecked.filter(x=>x!==k);store('snapdish-restock-v9',restockChecked);$('exportShopping').disabled=!buildShopping(visiblePlan()).length&&!restockItems().some(x=>restockChecked.includes(nameKey(x.name)))};label.append(c,el('span',i.name+' ('+i.reason.replaceAll('-',' ')+')'));box.append(label)}
  if(!items.length)box.append(el('p','No optional recent restocks.','muted'));if(items.some(i=>restockChecked.includes(nameKey(i.name))))$('exportShopping').disabled=false;
 }
+// Receipt OCR: pixels are processed locally in a browser worker. No receipt upload.
+function parseReceiptText(text){
+ const lines=String(text||'').slice(0,30000).split(/\r?\n/).map(s=>s.trim().replace(/\s+/g,' ')).filter(Boolean);
+ const dates=new Set();for(const l of lines){
+  if(/\b(expir|exp|best.by|use.by|sell.by|valid.thru)\b/i.test(l))continue;
+  for(const m of l.matchAll(/\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b|\b(\d{1,2})[/-](\d{1,2})[/-](20\d{2}|\d{2})\b/g)){
+   const y=m[1]||((m[6]||'').length===2?'20'+m[6]:m[6]),mo=m[2]||m[4],d=m[3]||m[5],date=y+'-'+mo.padStart(2,'0')+'-'+d.padStart(2,'0');
+   if(validDay(date)&&date<=day())dates.add(date);
+  }
+ }
+ const purchaseDate=dates.size===1?[...dates][0]:'';
+ const items=[],seen=new Set();const exclude=/\b(?:subtotal|sub total|total|tax|sales tax|change|cash|credit|debit|balance|tender|payment|visa|mastercard|amex|discover|card|account|authorization|auth|approval|transaction|receipt|register|cashier|terminal|member(?:ship)?|loyalty|reward|points|savings|discount|coupon|refund|return|void|deposit|bag fee|bottle fee|rounding|tip|thank you|phone|address|www|http|email|date|time|order|items sold)\b/i;
+ for(const original of lines){
+  if(exclude.test(original))continue;const l=original.replace(/^\d{3,14}\s+(?=[a-z])/i,'');
+  if(exclude.test(l)||/(?:\*{2,}|x{4,}|\d{7,}|@\w+\.)/i.test(l))continue;
+  const price=l.match(/^(.+?)\s+\$?\d{1,5}\.\d{2}\s*[A-Z]?$/i);
+  if(!price)continue;let name=price[1].trim(),quantity=null,unit='';
+  const count=name.match(/^(\d{1,2})\s*(?:[x×]|ea\b)\s+(.+)$/i);
+  const weight=name.match(/^(.+?)\s+(\d+(?:\.\d+)?)\s*(lb|kg|g|oz)\b(?:\s+@\s*\$?\d+(?:\.\d+)?(?:\s*\/?\s*(?:lb|kg|g|oz))?)?$/i);
+  if(count){quantity=Number(count[1]);unit='package';name=count[2]}else if(weight){quantity=Number(weight[2]);unit=weight[3].toLowerCase();name=weight[1]}
+  name=name.replace(/^\d{3,6}\s+/,'').trim();if(!/[a-z]{2}/i.test(name)||name.length<3||name.length>80||/\d{4,}|\b\d{1,2}[:/]\d{2}\b|\b(?:street|avenue|road|blvd)\b/i.test(name)||name.includes('@'))continue;
+  if(quantity!==null&&(!Number.isFinite(quantity)||quantity<=0||quantity>100000)){quantity=null;unit=''}
+  const k=nameKey(name);if(seen.has(k))continue;seen.add(k);items.push({name,quantity,unit});if(items.length>=30)break;
+ }
+ return {purchaseDate,items};
+}
+let receiptEnginePromise=null;
+function loadReceiptEngine(){
+ if(window.Tesseract?.createWorker)return Promise.resolve(window.Tesseract);
+ if(receiptEnginePromise)return receiptEnginePromise;
+ receiptEnginePromise=new Promise((resolve,reject)=>{
+  const script=el('script');script.src='https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js';script.crossOrigin='anonymous';script.referrerPolicy='no-referrer';
+  const timer=setTimeout(()=>{script.remove();reject(Error('OCR engine download timed out. Paste receipt text instead.'))},30000);
+  script.onload=()=>{clearTimeout(timer);window.Tesseract?.createWorker?resolve(window.Tesseract):reject(Error('OCR engine did not initialize.'))};
+  script.onerror=()=>{clearTimeout(timer);script.remove();reject(Error('OCR engine unavailable. Check your connection or paste receipt text.'))};document.head.append(script);
+ }).catch(e=>{receiptEnginePromise=null;throw e});
+ return receiptEnginePromise;
+}
+async function receiptOCR(file,progress,engineLoader=loadReceiptEngine){
+ const engine=await engineLoader();let worker,expired=false,timer;
+ const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(Error('Recognition timed out. Retake a smaller photo or paste receipt text.'))},120000)});
+ try{const initializing=engine.createWorker('eng',1,{workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/worker.min.js',logger:m=>{if(m.status==='recognizing text')progress('Reading receipt: '+Math.round((m.progress||0)*100)+'%');else progress('Preparing on-device recognition...')}}).then(async w=>{if(expired){await w.terminate();throw Error('Recognition timed out.')}return w});worker=await Promise.race([initializing,timeout]);
+  const result=await Promise.race([worker.recognize(file),timeout]);return String(result?.data?.text||'').slice(0,30000);
+ }finally{clearTimeout(timer);if(worker)await worker.terminate()}
+}
+function receiptReviewFields(c){
+ const wrap=el('div',undefined,'receipt-review-fields'),date=el('input'),qty=el('input'),unit=selectOptions(unitOptions,c.unit||'');
+ date.type='date';date.max=day();date.value=c.purchase_date||'';qty.type='number';qty.min='0.000001';qty.max='100000';qty.step='any';qty.value=c.quantity??'';qty.placeholder='Unknown';
+ function update(){c.purchase_date=validDay(date.value)&&date.value<=day()?date.value:'';const value=Number(qty.value);c.quantity=qty.value!==''&&Number.isFinite(value)&&value>0&&value<=100000&&unit.value?value:null;c.unit=c.quantity===null?'':unit.value;saveScanInbox()}
+ date.onchange=qty.oninput=unit.onchange=update;wrap.append(field('Purchase date (verify or leave blank)',date),field('Quantity (verify or leave blank)',qty),field('Unit',unit),el('p','Receipt abbreviations and quantities may be wrong. Compare with the actual products.','muted'));return wrap;
+}
+function setupReceiptScanner(){
+ const input=$('receiptPhoto'),raw=$('receiptText'),date=$('receiptDate'),scan=$('scanReceipt'),parse=$('parseReceiptText'),select=$('selectReceiptCandidates');
+ let parsing=false;
+ input.onchange=()=>{if(!parsing){raw.value='';date.value='';status('receiptStatus','Photo selected. Tap Read receipt.')}};
+ scan.onclick=async()=>{
+  if(parsing||busy)return;const f=input.files[0];if(!f||f.size>15*1024*1024)return status('receiptStatus','Choose a receipt photo under 15 MB.');
+  if(f.type&&!f.type.startsWith('image/'))return status('receiptStatus','Choose a photo, not a document.');
+  parsing=true;busy=true;controls();scan.disabled=parse.disabled=input.disabled=true;status('receiptStatus','Loading local OCR engine (first scan may take a minute)...');
+  try{const text=await receiptOCR(f,m=>status('receiptStatus',m));raw.value=text;date.value=parseReceiptText(text).purchaseDate;status('receiptStatus',text.trim()?'Receipt read. Verify the extracted date and tap Find grocery items.':'No readable text. Retake in good light or paste receipt text.')}
+  catch(e){status('receiptStatus','Could not read the image. '+e.message+' You can paste or type receipt text below.')}
+  finally{parsing=false;busy=false;scan.disabled=parse.disabled=input.disabled=false;controls()}
+ };
+ raw.oninput=()=>{date.value=parseReceiptText(raw.value).purchaseDate;status('receiptStatus','Text updated. Verify the purchase date, then find grocery items.')};
+ parse.onclick=()=>{
+  if(parsing||busy)return;const result=parseReceiptText(raw.value);const purchase=validDay(date.value)&&date.value<=day()?date.value:'';
+  if(!result.items.length)return status('receiptStatus','No item lines found. Try a clearer photo, or paste one item per line followed by its printed price (e.g. EGGS 4.99).');
+  const items=result.items.map(i=>({...i,purchase_date:purchase,recorded:day(),location:'Grocery receipt',confidence:'low',visual_evidence:'Receipt text candidate — verify on package',selected:false}));
+  const skipped=mergeScanInbox(items);drawCandidates();stats();raw.value='';date.value='';input.value='';
+  status('receiptStatus',(items.length-skipped)+' proposed item(s). '+skipped+' duplicate/full inbox entries skipped. Review product names, date and amounts below before approving.');
+  select.hidden=!candidates.some(c=>c.location==='Grocery receipt');
+ };
+ select.onclick=()=>{for(const c of candidates)if(c.location==='Grocery receipt')c.selected=true;drawCandidates();status('receiptStatus','Receipt items selected. Deselect any incorrect item before adding to pantry review.')};
+}
 function setupGrocery(){
  $('barcodePhoto').onchange=async()=>{const f=$('barcodePhoto').files[0];if(!f)return;status('barcodeStatus','Reading barcode photo...');try{const code=await SnapBarcode.decodeFile(f);if(code){$('barcodeCode').value=code;status('barcodeStatus','Detected '+code+'. Compare with the printed digits.')}else status('barcodeStatus','No barcode found. Retake closer or type the printed digits.')}catch(e){status('barcodeStatus',e.message)}};
  $('lookupBarcode').onclick=async()=>{const code=$('barcodeCode').value.trim();if(!SnapValid(code))return status('barcodeStatus','Enter valid UPC/EAN digits.');try{$('lookupBarcode').disabled=true;const cached=cachedProduct(code),d=cached?.product||await groceryCall({action:'lookup',code});if($('barcodeCode').value.trim()!==code)return;if(d.found){lastBarcodeProduct={code,data:d,cachedAt:cached?.verifiedAt};$('barcodeName').value=d.name;status('barcodeStatus','Found '+d.name+'. Add to scan review to see full product details.')}else {lastBarcodeProduct=null;status('barcodeStatus','No product found. Type a name manually.')}}catch(e){status('barcodeStatus',e.message+' You can enter a name manually.')}finally{$('lookupBarcode').disabled=false}};
@@ -752,7 +874,7 @@ function setupGrocery(){
  $('copyPhoneLink').onclick=async()=>{const link=$('phoneLink').value;if(!link)return;try{await navigator.clipboard.writeText(link);status('phoneStatus','Pairing link copied. Open it on your phone.')}catch{$('phoneLink').select();status('phoneStatus','Link selected. Copy it and open on your phone.')}};
  $('stopPhone').onclick=async()=>{try{drawPhoneState(await groceryCall({action:'stop'}))}catch(e){status('phoneStatus',e.message)}};
  $('importPhone').onclick=async()=>{if(groceryBusy)return;groceryBusy=true;try{await importPhoneScans()}catch(e){status('phoneStatus',e.message)}finally{groceryBusy=false}};
- $('scanReceipt').onclick=async()=>{if(busy)return;if($('provider').value!=='ollama')return status('receiptStatus','Select Ollama - Local first.');const f=$('receiptPhoto').files[0];if(!f||f.size>15*1024*1024)return status('receiptStatus','Choose a receipt photo under 15 MB.');busy=true;controls();$('scanReceipt').disabled=true;let url;try{url=URL.createObjectURL(f);const image=new Image();image.src=url;await image.decode();status('receiptStatus','Local AI is reading the receipt...');const d=await groceryCall({provider:'ollama',mediaType:'image/jpeg',data:crop(image,[0,0,1,1])},'receipt');const date=validDay(d.purchase_date)&&d.purchase_date<=day()?d.purchase_date:'';const items=d.items.map(i=>({name:i.name,quantity:i.quantity,unit:i.unit,purchase_date:date,recorded:day(),location:'Grocery receipt',confidence:'low',visual_evidence:i.evidence,selected:false}));const skipped=mergeScanInbox(items);drawCandidates();stats();status('receiptStatus',items.length+' candidate(s), '+skipped+' skipped (duplicate/full). Confirm dates, amounts and names before saving. '+($('scanMemoryStatus').textContent.includes('Not persisted')?'Storage unavailable; keep this tab open.':''))}catch(e){status('receiptStatus',e.message)}finally{if(url)URL.revokeObjectURL(url);busy=false;controls();$('scanReceipt').disabled=false}};
+ setupReceiptScanner();
  $('learnHistory').checked=read('snapdish-history-personalization-v9',false);function historyStatus(){status('personalStatus',$('learnHistory').checked?'History ranking on: favors similar confirmed meals after pantry and use-soon priorities. No history is sent to AI.':'History ranking off.');}
  $('learnHistory').onchange=()=>{store('snapdish-history-personalization-v9',$('learnHistory').checked);historyStatus();resetRecipes();resetOnline()};historyStatus();
  $('saveBackgroundReminders').onclick=()=>{backgroundEnabled=true;store('snapdish-background-v9',true);queueReminderSync()};

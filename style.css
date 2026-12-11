@@ -30,3 +30,9 @@ html{background:#f2f6ee}body{padding-top:env(safe-area-inset-top);overscroll-beh
 
 /* v0.12.2: mobile meal planning feedback and date sizing */
 .plan-add input[type=date],#planStart{box-sizing:border-box;min-width:0;max-width:100%;width:100%}.newly-planned{border:2px solid #367255!important;background:#eff6e9!important;border-radius:12px;padding:12px}.newly-planned .priority-mark{margin:0 0 6px}#plannerStatus:not(:empty){padding:12px;background:#e8f3e2;color:#245b42;border:1px solid #b9d5b1;border-radius:10px;font-weight:650;margin:12px 0}
+
+/* v0.12.3 smart storage suggestions */
+.smart-storage{background:#edf5e8;border:1px solid #c5d9bf;border-radius:14px;padding:14px;margin:14px 0}.smart-storage[hidden]{display:none}.smart-storage-row{padding:12px;background:#fff;border-radius:10px;border:1px solid #d5e0d0;margin:10px 0}.smart-storage-row input[type=date]{display:block;width:100%;max-width:100%;min-width:0;box-sizing:border-box}.smart-storage-row .check{align-items:flex-start;margin-top:12px}.smart-storage a{font-size:14px;color:#245b42}.smart-storage button{width:100%}
+
+/* v0.12.4 receipt review */
+#receiptText{width:100%;box-sizing:border-box;resize:vertical;min-height:110px}#receiptDate,.receipt-review-fields input[type=date]{box-sizing:border-box;max-width:100%;min-width:0;width:100%}.receipt-review-fields{padding:12px;background:#f3f7ef;border:1px solid #d4e0d1;border-radius:10px;margin:10px 0}.receipt-review-fields .storage-field{margin:8px 0}#scanReceipt,#parseReceiptText{width:100%;margin:10px 0}
