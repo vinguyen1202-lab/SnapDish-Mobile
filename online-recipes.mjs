@@ -42,7 +42,14 @@ export function createOnlineRecipes(request=globalThis.fetch?.bind(globalThis)){
  let rows;
  if(b.recommend===true){
   if(!stock.length)throw Error('Save at least one eligible pantry ingredient first.');
-  const data=await get('/api/find.php',{have:stock.map(i=>i.name).slice(0,30).join(','),pantry:''});rows=data.recipes;
+  const terms=[...new Set(stock.map(i=>/\bblackened\s+(?:atlantic\s+)?salmon\b/i.test(i.name)?'salmon':i.name))].slice(0,30);
+  let primaryError;
+  try{rows=(await get('/api/find.php',{have:terms.join(','),pantry:''})).recipes;if(!Array.isArray(rows))throw Error('Unexpected search response');}catch(e){primaryError=e;rows=[];}
+  // Static ingredient index is an independent publisher route. Limit to one safe, simple search term.
+  if(!rows.length){const key=terms.map(t=>normalize(t).replace(/\s+/g,'-')).find(t=>slugPattern.test(t));
+   if(key)try{const data=await get('/open/v1/ingredients/'+key+'.json');if(Array.isArray(data.recipes)&&data.recipes.length){rows=data.recipes;primaryError=null;}}catch{}
+   if(primaryError)throw primaryError;
+  }
  }else if(query.length>=2)rows=(await get('/api/recipe.php',{q:query})).recipes;
  else rows=(await get('/open/v1/index.json')).recipes;
  if(!Array.isArray(rows))throw Error('Recipe database returned an unexpected result.');
