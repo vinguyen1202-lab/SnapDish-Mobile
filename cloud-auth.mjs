@@ -32,6 +32,7 @@ export function createCloudAuth({request=fetch,load=()=>Promise.all([import(sdkU
  async function signOut(){
   if(!auth||!sdk)return;await sdk.signOut(auth);await sdk.signInAnonymously(auth);await auth.currentUser.getIdToken();update('guest','Signed out. Guest access ready.');
  }
+ async function deleteIdentity(){if(!auth?.currentUser||!sdk)throw Error('No active AI identity. Connect first to manage an existing session.');try{await sdk.deleteUser(auth.currentUser);initializing=null;update('disabled','AI identity deleted. Cloud receipt recognition is disconnected.');return true}catch{throw Error('Could not delete the AI identity. Reauthenticate if required, then try again; your data has not been cleared.')}}
  async function retry(){if(mode==='loading')return initialize();if(auth&&sdk){try{if(!auth.currentUser)await sdk.signInAnonymously(auth);await auth.currentUser.getIdToken();update(auth.currentUser.isAnonymous?'guest':'member','AI receipt access ready.');return snapshot()}catch{update('error','Automatic connection unavailable. Try again.');return snapshot()}}initializing=null;return initialize()}
- return {initialize,getToken,signInGoogle,signOut,retry,subscribe,snapshot};
+ return {initialize,getToken,signInGoogle,signOut,deleteIdentity,retry,subscribe,snapshot};
 }

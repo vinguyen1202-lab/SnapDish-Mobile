@@ -51,3 +51,11 @@ html{background:#f2f6ee}body{padding-top:env(safe-area-inset-top);overscroll-beh
 .quick-week-plan{margin:12px 0}.quick-week-plan>button{width:100%}.quick-week-plan .portion-box[hidden]{display:none!important}
 
 .pantry-overview{border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0;background:#f7faf5}.pantry-overview-list{max-height:420px;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:4px}.pantry-overview-row{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;margin:6px 0}.pantry-overview-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.pantry-overview-row p{margin:5px 0}.pantry-date{font-weight:700;color:var(--green)}.pantry-date.tentative,.pantry-date.unknown{color:var(--orange)}
+
+/* Smart weekly shopping assistant */
+#shoppingPanel{scroll-margin-top:100px}#shoppingPanel .shopping-columns{grid-template-columns:repeat(3,minmax(0,1fr))}#shoppingPanel .shopping-item{min-width:0;overflow-wrap:anywhere}#shoppingPanel .shopping-item small{line-height:1.45}@media(max-width:720px){#shoppingPanel .shopping-columns{grid-template-columns:minmax(0,1fr)}}
+
+/* Taste profile and saved recipe controls */
+.favorite-toggle{min-height:44px;align-self:flex-start;margin-block:4px}.favorite-toggle[aria-pressed="true"]{background:#e6efe0;color:#22543d;border-color:#8baa85}#favoriteCount{font-size:.8em;font-weight:normal;color:var(--muted)}#favoritesList{display:grid;gap:10px;max-height:540px;overflow:auto;overscroll-behavior:contain;padding:2px}#favoritesList .meal{min-width:0}
+/* Release update notice */
+.update-notice{max-width:1180px;margin:12px auto;padding:12px 16px}.update-notice button{margin-top:6px}

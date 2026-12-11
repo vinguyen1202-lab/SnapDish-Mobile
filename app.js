@@ -204,7 +204,7 @@ $('save').onclick=()=>{
  if(clean.some(i=>!i.name||i.name.length>80||/[\x00-\x1f]/.test(i.name))||new Set(clean.map(i=>nameKey(i.name))).size!==clean.length)return status('pantryStatus','Enter unique, valid ingredient names.');
  if(!commitInventory(clean,mealPlan,usageLog,{archiveRemoved:true}))return status('pantryStatus','Browser storage unavailable; pantry was not saved.');
  cacheConfirmedProducts(pantry);
- draft=pantry.map(i=>({...i}));editingPantry=false;store('snapdish-pending-draft-v8',null);$('confirm').checked=false;drawDraft(false);resetRecipes();resetOnline();drawPlanner();drawInsights();status('pantryStatus','Pantry changes saved on this device.');selectRecipeMode('online');stats();$('recipeSaveNotice').hidden=false;updateRecipeSaveNotice();navigate('recipes');
+ draft=pantry.map(i=>({...i}));editingPantry=false;store('snapdish-pending-draft-v8',null);$('confirm').checked=false;drawDraft(false);resetRecipes();resetOnline();drawPlanner();drawFavorites();drawInsights();status('pantryStatus','Pantry changes saved on this device.');selectRecipeMode('online');stats();$('recipeSaveNotice').hidden=false;updateRecipeSaveNotice();navigate('recipes');
 };
 function providerChanged(){$('provider').value='demo';status('privacy','Offline curated recipe mode. General food photo AI is not included; receipt text recognition is available in Scan.');controls()}
 $('provider').onchange=()=>{if($('provider').value==='claude'&&(!cloud||!confirm('Enable paid cloud requests for this session?')))$('provider').value='demo';providerChanged()};
@@ -269,10 +269,10 @@ function recipeCard(m){
  const caution=el('p','Verify cooking temperatures, labels and storage history. Refrigerate perishable leftovers promptly; do not store them at room temperature. ','notice');
  const source=el('a','USDA leftover guidance');source.href='https://ask.fsis.usda.gov/article/How-do-I-handle-leftovers-safely';source.target='_blank';source.rel='noopener noreferrer';caution.append(source);detail.append(caution);
  detail.addEventListener('toggle',()=>{summary.textContent=detail.open?'Hide full recipe':'View full recipe'});
- card.append(heading,meta,el('p','Uses '+m.ingredients.length+' pantry ingredient(s)','muted'),preview,priorityMark(m),quickWeekPlan(m,ingredients,false),detail);
+ card.append(heading,meta,el('p','Uses '+m.ingredients.length+' pantry ingredient(s)','muted'),preview,priorityMark(m),favoriteControl(m),recommendationReason(m),quickWeekPlan(m,ingredients,false),detail);
  return card;
 }
-function contextKey(){return JSON.stringify({provider:$('provider').value,pantry,preferences:prefs(),exclusions:$('restrictions').value.trim()})}
+function contextKey(){return JSON.stringify({taste:tasteKey(),provider:$('provider').value,pantry,preferences:prefs(),exclusions:$('restrictions').value.trim()})}
 function resetRecipes(){
  recipeCollection=[];recipeBatch=0;recipeContext='';$('mealCount').textContent='0';$('meals').replaceChildren(el('p','Select Find recipes to browse your meals.','muted'));$('moreRecipes').hidden=true;drawCoverage();controls();
 }
@@ -295,7 +295,7 @@ async function findRecipes(append){
    try{
     const d=await request('plan',{inventory:pantry,confirmed:true,restrictions:$('restrictions').value,prior_titles:recipeCollection.map(m=>m.title),focus_ingredients:focus,batch:recipeBatch++,preferences:{maxMinutes:Number(prefs().maxTime),simple:prefs().mealStyle==='simple',servings:Number(prefs().usualServings)}});
     if(!d.meals.length)break;
-    for(const m of d.meals.filter(passesPreferences).sort(rankRecipes)){
+    for(const m of d.meals.filter(m=>passesPreferences(m)).sort(rankRecipes)){
      if(recipeCollection.length>=target)break;
      if(recipeCollection.some(x=>nameKey(x.title)===nameKey(m.title)))continue;
      recipeCollection.push(m);
@@ -335,11 +335,11 @@ function portionControl(ingredients,list,known,hasMatch=false,meal=null,weekOnly
 function quickWeekPlan(m,list,hasMatch){
  const wrap=el('div',undefined,'quick-week-plan'),button=el('button','Add to seven-day meal plan','primary'),panel=portionControl(m.ingredients,list,m.servings,hasMatch,m,true);
  button.type='button';button.setAttribute('aria-expanded','false');panel.hidden=true;
- button.onclick=()=>{panel.hidden=!panel.hidden;button.setAttribute('aria-expanded',String(!panel.hidden));button.textContent=panel.hidden?'Add to seven-day meal plan':'Close meal plan options';};
+ button.onclick=()=>{panel.hidden=!panel.hidden;if(!panel.hidden)panel.children[panel.children.length-1]?.refreshWeekSlot?.();button.setAttribute('aria-expanded',String(!panel.hidden));button.textContent=panel.hidden?'Add to seven-day meal plan':'Close meal plan options';};
  wrap.append(button,panel);return wrap;
 }
 function onlineLink(label,url){const a=el('a',label);a.href=url;a.target='_blank';a.rel='noopener noreferrer';return a}
-function onlineCard(m){
+function onlineCard(m,plannedDate=''){
  const card=el('article',undefined,'meal online-meal'),live=m.sourceProvider==='Forkue';
  if(m.image){const img=el('img');img.src=m.image;img.alt='Recipe photo: '+m.title;img.loading='lazy';img.referrerPolicy='no-referrer';card.append(img);if(m.imageCredit)card.append(el('p',m.imageCredit+' · CC BY 4.0','muted'))}
  card.append(el('p',m.cuisine+' | '+m.category,'recipe-meta'),el('h3',m.title),el('p',m.matched+' of '+m.ingredients.length+' ingredients matched | '+m.missing+' not matched','recipe-meta'));
@@ -351,7 +351,7 @@ function onlineCard(m){
  else{const steps=el('ol');(m.steps||String(m.instructions||'').split(/\r?\n+/)).forEach(line=>steps.append(el('li',line)));detail.append(steps,el('p','Source: SnapDish original curated recipe library.','muted'))}
  detail.append(el('p','Check allergens, ingredients, storage history and safe cooking temperatures. Ingredient matching is approximate, not a safety or allergy guarantee.','notice'));
  detail.addEventListener('toggle',()=>{sum.textContent=detail.open?'Hide recipe details':'View recipe details'});
- const time=recipeTime(m);card.append(el('p',(time===null?'Time not listed':'Total '+time+' min')+' | '+(m.servings?m.servings+' servings':'Yield not listed')+' | '+(live?'Online · Forkue':'Offline fallback'),'recipe-meta'),priorityMark(m),quickWeekPlan(m,list,true),detail);return card;
+ const time=recipeTime(m);card.append(favoriteControl(m),recommendationReason(m),el('p',(time===null?'Time not listed':'Total '+time+' min')+' | '+(m.servings?m.servings+' servings':'Yield not listed')+' | '+(live?'Online · Forkue':'Offline fallback'),'recipe-meta'),...(plannedDate?[el('p','Ingredient matching for '+plannedDate+'. Verify amounts and storage before cooking.','muted')]:[priorityMark(m),quickWeekPlan(m,list,true)]),detail);if(plannedDate){const b=Number(m.servings),t=Number(prefs().usualServings),valid=Number.isInteger(b)&&b>=1&&b<=24&&Number.isInteger(t)&&t>=1&&t<=24;list.replaceChildren(...m.ingredients.map(i=>el('li',(i.original?(valid&&t!==b&&i.quantity!=='Not specified'&&i.original.startsWith(i.quantity)?scaleQuantity(i.quantity,t/b)+i.original.slice(i.quantity.length):i.original):(valid?scaleQuantity(i.quantity,t/b):i.quantity)+' - '+i.name)+' '+(i.inPantry?'(matched for planned day)':'(buy or review)'))));}return card;
 }
 let onlinePage=0,onlineContext='',onlineBusy=false;
 function resetOnline(){onlinePage=0;onlineContext='';$('onlineMeals').replaceChildren();$('onlineMore').hidden=true;status('onlineStatus','Choose a cuisine or search for a dish.')}
@@ -366,47 +366,61 @@ async function browseOnline(more=false){
   const r=await fetch('/api/online-recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...JSON.parse(ctx),page})});
   const d=await r.json();if(!r.ok)throw Error(d.error||'Recipe search failed.');
   if(ctx!==onlineContext)return;
-  onlinePage=page;const filtered=d.recipes.filter(passesPreferences).sort(rankRecipes);for(const m of filtered)$('onlineMeals').append(onlineCard(m));
+  onlinePage=page;const filtered=d.recipes.filter(m=>passesPreferences(m)).sort(rankRecipes);for(const m of filtered)$('onlineMeals').append(onlineCard(m));
   $('onlineMore').hidden=!d.hasMore;
-  status('onlineStatus',(d.fallbackReason?'Online unavailable: '+d.fallbackReason+' Showing offline fallback. ':'Online results from Forkue. ')+'Page '+page+' | '+filtered.length+' matching filter(s) on this page; '+d.total+' total source results before exclusions. Ranked by use-soon ingredients and fewer missing items within each page. Times are planning estimates. '+(d.partialFailures?d.partialFailures+' details unavailable. ':'')+(filtered.length?'Expand a recipe for full instructions.':'Try another cuisine or dish, or load more if available.'));
+  status('onlineStatus',(d.fallbackReason?'Online unavailable: '+d.fallbackReason+' Showing offline fallback. ':'Online results from Forkue. ')+'Page '+page+' | '+filtered.length+' matching filter(s) on this page; '+d.total+' total source results before exclusions. Ranked by use-soon ingredients, pantry matches and your taste preferences within each page. Times are planning estimates. '+(d.partialFailures?d.partialFailures+' details unavailable. ':'')+(filtered.length?'Expand a recipe for full instructions.':'Try another cuisine or dish, or load more if available.'));
  }catch(e){status('onlineStatus',e.message)}finally{onlineBusy=false;$('searchOnline').disabled=$('onlineMore').disabled=false}
 }
 $('searchOnline').onclick=()=>browseOnline();
 $('onlineMore').onclick=()=>browseOnline(true);
 $('cuisine').onchange=resetOnline;$('dishQuery').oninput=resetOnline;$('recommendPantry').onchange=resetOnline;
-$('restrictions').oninput=()=>{resetRecipes();resetOnline();drawPlanner()};
-const preferenceDefaults={maxTime:'0',mealStyle:'any',maxMissing:'99',usualServings:'2',prioritizeSoon:true,unknownTime:false};
+$('restrictions').oninput=()=>{resetRecipes();resetOnline();drawPlanner();drawFavorites()};
+const preferenceDefaults={maxTime:'0',mealStyle:'any',maxMissing:'99',usualServings:'2',prioritizeSoon:true,unknownTime:false,preferredCuisine:'Any',secondCuisine:'Any'};
 const preferenceIds=Object.keys(preferenceDefaults);
 function prefs(){return Object.fromEntries(preferenceIds.map(k=>[k,typeof preferenceDefaults[k]==='boolean'?$(k).checked:$(k).value||preferenceDefaults[k]]))}
 function setupPreferences(){
  const saved={...preferenceDefaults,...read('snapdish-preferences-v6',{})};
- for(const k of preferenceIds){const e=$(k);if(typeof preferenceDefaults[k]==='boolean')e.checked=!!saved[k];else e.value=String(saved[k]);e.onchange=()=>{store('snapdish-preferences-v6',prefs());resetRecipes();resetOnline()}}
+ for(const k of preferenceIds){const e=$(k);if(typeof preferenceDefaults[k]==='boolean')e.checked=!!saved[k];else e.value=String(saved[k]);e.onchange=()=>{store('snapdish-preferences-v6',prefs());resetRecipes();resetOnline();drawFavorites();historyStatus()}}
 }
 function canonicalIngredient(s){return nameKey(s).replace(/\s+/g,' ').replace(/\b(eggs|carrots|onions|tomatoes|potatoes|tortillas|lemons|limes)\b/g,x=>({eggs:'egg',carrots:'carrot',onions:'onion',tomatoes:'tomato',potatoes:'potato',tortillas:'tortilla',lemons:'lemon',limes:'lime'}[x])).replace(/^(fresh |baby |large |small )/,'')}
 function matchIngredient(a,b){return canonicalIngredient(a)===canonicalIngredient(b)}
 function recipeTime(m){if(Number.isFinite(m.total_minutes))return m.total_minutes;return Number.isFinite(m.preparation_minutes)&&Number.isFinite(m.cooking_minutes)?m.preparation_minutes+m.cooking_minutes:null}
 function soonMatches(m){return eligiblePantry().filter(p=>p.date&&p.date<=addDays(day(),3)&&m.ingredients.some(i=>matchIngredient(p.name,i.name)))}
-function missingCount(m){return m.ingredients.filter(i=>!eligiblePantry().some(p=>matchIngredient(p.name,i.name))).length}
-function passesPreferences(m){
+function stockForDate(date,stock=eligiblePantry()){return stock.filter(i=>!i.date||i.date>date)}
+function missingCount(m,stock=eligiblePantry()){return m.ingredients.filter(i=>!stock.some(p=>matchIngredient(p.name,i.name))).length}
+function passesPreferences(m,stock=eligiblePantry()){
  const p=prefs(),time=recipeTime(m);
- return (!Number(p.maxTime)||(time===null?p.unknownTime:time<=Number(p.maxTime)))&&(p.mealStyle!=='simple'||m.ingredients.length<=6)&&missingCount(m)<=Number(p.maxMissing)
+ return !recipeExcluded(m)&&(!Number(p.maxTime)||(time===null?p.unknownTime:time<=Number(p.maxTime)))&&(p.mealStyle!=='simple'||m.ingredients.length<=6)&&missingCount(m,stock)<=Number(p.maxMissing)
 }
 function rankRecipes(a,b){
- const p=prefs();return (p.prioritizeSoon?soonMatches(b).length-soonMatches(a).length:0)||missingCount(a)-missingCount(b)||(historyScore(b)-historyScore(a))||(recipeTime(a)??999)-(recipeTime(b)??999)||a.title.localeCompare(b.title)
+ const p=prefs();return (p.prioritizeSoon?soonMatches(b).length-soonMatches(a).length:0)||missingCount(a)-missingCount(b)||(personalizationScore(b)-personalizationScore(a))||(recipeTime(a)??999)-(recipeTime(b)??999)||a.title.localeCompare(b.title)
 }
 function priorityMark(m){const soon=soonMatches(m);return soon.length?el('p','Use soon: '+soon.map(i=>i.name).join(', ')+' (review dates, not safety guarantees)','priority-mark'):el('p','No matched ingredients due for review within 3 days.','muted')}
 const validDay=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&addDays(s,0)===s;
+function mondayOf(date){if(!validDay(date))return '';const weekday=new Date(date+'T00:00:00Z').getUTCDay();return addDays(date,-((weekday+6)%7))}
+function planningWeek(){return mondayOf($('planStart').value)||mondayOf(day())}
+function nextOpenDay(start,entries=mealPlan,today=day()){
+ for(let n=0;n<7;n++){const d=addDays(start,n);if(d>=today&&!entries.some(p=>p.date===d))return d}return '';
+}
+function preferredWeek(saved,today,entries){
+ const current=mondayOf(today),stored=mondayOf(saved);
+ if(stored&&addDays(stored,6)>=today)return stored;
+ if(entries.some(m=>m.date>=today&&m.date<=addDays(current,6)))return current;
+ return today===current?current:addDays(current,7);
+}
+
 let mealPlan=kitchenSnapshot?.mealPlan??read('snapdish-plan-v6',[]),shoppingChecked=read('snapdish-shopping-v6',{});
 if(!Array.isArray(mealPlan))mealPlan=[];
 mealPlan=mealPlan.filter(m=>m&&validDay(m.date)&&typeof m.title==='string'&&Array.isArray(m.ingredients)&&typeof m.id==='string').slice(0,100);
 if(!shoppingChecked||typeof shoppingChecked!=='object'||Array.isArray(shoppingChecked))shoppingChecked={};
-function visiblePlan(){return mealPlan.filter(m=>m.date>=$('planStart').value&&m.date<=addDays($('planStart').value,6))}
+function visiblePlan(){const start=planningWeek();return mealPlan.filter(m=>m.date>=start&&m.date<=addDays(start,6))}
 function persistPlan(){shoppingChecked={};store('snapdish-shopping-v6',shoppingChecked);const ok=persistKitchen(pantry,mealPlan,usageLog);drawPlanner();status('plannerStatus',ok?'Meal plan updated. Shopping checklist recalculated.':'Updated for this session only; browser storage unavailable.')}
 let latestPlannedId='';
 function addToPlan(m,selectedDate,portions,ratio){
  if(!validDay(selectedDate)||selectedDate<day())return {error:'Choose today or a future cooking date.'};
  const existing=mealPlan.find(p=>!p.cooked&&p.date===selectedDate&&p.title===m.title&&p.source===(m.source||'')&&p.portions===portions);
  if(existing)return {entry:existing,already:true};
+ if(mealPlan.some(p=>p.date===selectedDate))return {error:'That day already has a meal. Choose another day.'};
  if(mealPlan.length>=100)return {error:'Plan limit reached. Remove older meals.'};
  const id=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9);
  const entry={id,date:selectedDate,title:m.title,portions,ingredients:m.ingredients.map(i=>({name:i.name,quantity:scaleQuantity(i.quantity,ratio)})),instructions:m.instructions||'',steps:m.steps||[],source:m.source||'',cuisine:m.cuisine||'Local recipe'};
@@ -417,126 +431,199 @@ function addToPlan(m,selectedDate,portions,ratio){
 }
 function planAddControl(m,base,target,weekOnly=false){
  const wrap=el('div',undefined,'plan-add'),date=el('input'),btn=el('button','Add to meal plan','secondary'),note=el('p','','muted');
- date.type='date';date.min=day();date.value=$('planStart').value>=day()?$('planStart').value:day();const weekStart=date.value;if(weekOnly){date.min=weekStart;date.max=addDays(weekStart,6);for(let n=0;n<7;n++){const d=addDays(weekStart,n);if(!mealPlan.some(p=>p.date===d)){date.value=d;break}}}btn.type='button';note.setAttribute('role','status');
+ date.type='date';date.min=day();date.value=$('planStart').value>=day()?$('planStart').value:day();btn.type='button';note.setAttribute('role','status');
+ function refresh(){if(!weekOnly)return;const start=planningWeek(),next=nextOpenDay(start);date.min=start;date.max=addDays(start,6);date.readOnly=true;date.value=next;btn.disabled=!next;note.textContent=next?'Automatically selected the next open day in this Monday-Sunday week.':'This week has no open future days. Choose Next week in Plan.';}
+ wrap.refreshWeekSlot=refresh;
+ if(weekOnly)refresh();
  btn.onclick=()=>{
-  if(btn.disabled)return;
+  if(btn.disabled&&!weekOnly)return;
   const b=Number(base.value),t=Number(target.value),valid=Number.isInteger(b)&&b>=1&&b<=24&&Number.isInteger(t)&&t>=1&&t<=24;
   if(!valid&&(base.value!==''||base.readOnly)){note.textContent='Enter valid servings from 1 to 24.';return}
-  if(weekOnly&&(!validDay(date.value)||date.value<weekStart||date.value>addDays(weekStart,6))){note.textContent='Choose a date in this seven-day plan.';return}
-  btn.disabled=true;
-  const result=addToPlan(m,date.value,valid?t:null,valid?t/b:1);
-  btn.disabled=false;
+  let chosen=date.value,weekStart=planningWeek();
+  if(weekOnly){
+   const prior=mealPlan.find(p=>p.date>=weekStart&&p.date<=addDays(weekStart,6)&&p.title===m.title&&p.source===(m.source||''));
+   if(prior){note.textContent='Already in your meal plan: '+prior.title+' on '+prior.date+'.';status('plannerStatus',note.textContent);navigate('planner');return}
+   chosen=nextOpenDay(weekStart);if(!chosen){refresh();return}date.value=chosen;
+  }
+  btn.disabled=true;const result=addToPlan(m,chosen,valid?t:null,valid?t/b:1);btn.disabled=false;
   if(result.error){note.textContent=result.error;return}
-  latestPlannedId=result.entry.id;const start=weekOnly?weekStart:result.entry.date;$('planStart').value=start;store('snapdish-plan-start-v12',start);
-  const message=(result.already?'Already in your meal plan: ':'Meal added successfully: ')+result.entry.title+' — '+(result.entry.portions?result.entry.portions+' servings':'original quantities')+' on '+result.entry.date+'.';
+  latestPlannedId=result.entry.id;const start=weekOnly?weekStart:mondayOf(result.entry.date);$('planStart').value=start;store('snapdish-plan-start-v12',start);
+  const message=(result.already?'Already in your meal plan: ':'Meal added successfully: ')+result.entry.title+' - '+(result.entry.portions?result.entry.portions+' servings':'original quantities')+' on '+result.entry.date+'.';
   note.textContent=message;status('plannerStatus',message);navigate('planner');
  };
- wrap.append(field('Plan for date',date),btn,note);return wrap
+ wrap.append(field(weekOnly?'Automatically assigned day':'Plan for date',date),btn,note);return wrap
 }
 function amountParts(s){
- const normalized=scaleQuantity(String(s),2);if(normalized.includes('(check manually)'))return null;const m=normalized.match(/^(\d+(?:\.\d+)?)\s*([a-zA-Z ]*)$/);
- if(!m)return null;
- const unit=m[2].trim().toLowerCase().replace(/^(cups|tablespoons|teaspoons|cloves|grams|kilograms|ounces|pounds|liters|milliliters)$/,'$1').replace(/^(cup|tablespoon|teaspoon|clove|gram|kilogram|ounce|pound|liter|milliliter)s$/,'$1');
- return {amount:Number(m[1])/2,unit};
+ const fractions={'¼':'1/4','½':'1/2','¾':'3/4','⅓':'1/3','⅔':'2/3','⅛':'1/8','⅜':'3/8','⅝':'5/8','⅞':'7/8'};
+ const normalized=String(s??'').replace(/[¼½¾⅓⅔⅛⅜⅝⅞]/g,x=>' '+fractions[x]).trim();
+ const m=normalized.match(/^(\d+\s+\d+\/\d+|\d+\/\d+|\d+(?:\.\d+)?|\.\d+)\s*([a-zA-Z ]*)$/);if(!m)return null;
+ const terms=m[1].split(/\s+/),numbers=terms.map(x=>{const [a,b]=x.split('/').map(Number);return b===undefined?a:b>0?a/b:NaN});
+ const amount=numbers.reduce((a,b)=>a+b,0),unit=unitNorm(m[2]);return Number.isFinite(amount)&&amount>=0&&unit?{amount,unit}:null;
 }
+function shoppingUnit(u){const n=unitNorm(u);return ['g','kg','oz','lb'].includes(n)?'g':['ml','l'].includes(n)?'ml':n}
+function shoppingAmount(amount,unit){return String(roundAmount(amount))+' '+unit}
 function summarizeAmounts(quantities){
- const grouped=new Map(),other=[];
- for(const qty of quantities){const p=amountParts(qty);if(!p){other.push(qty);continue}grouped.set(p.unit,(grouped.get(p.unit)||0)+p.amount)}
- return [...Array.from(grouped,([unit,n])=>String(Math.round(n*1000)/1000)+(unit?' '+unit:'')),...other].join(' + ')
+ const grouped=new Map(),other=[];for(const qty of quantities){const p=amountParts(qty);if(!p){other.push(qty||'Amount not specified');continue}const u=shoppingUnit(p.unit),n=convertAmount(p.amount,p.unit,u);grouped.set(u,(grouped.get(u)||0)+n)}
+ return [...Array.from(grouped,([unit,n])=>shoppingAmount(n,unit)),...other].join(' + ');
 }
 function buildShopping(entries,available=eligiblePantry()){
  const groups=new Map(),exclusions=$('restrictions').value.split(',').map(nameKey).filter(Boolean);
- for(const m of entries.filter(m=>!m.cooked)){for(const i of m.ingredients){const key=canonicalIngredient(i.name);let g=groups.get(key);if(!g){g={key,name:i.name,quantities:[],meals:[],needsReview:false,excluded:exclusions.some(x=>nameKey(i.name).includes(x))};groups.set(key,g)}
- g.quantities.push(i.quantity);g.meals.push(m.title);
- if(g.excluded||!available.some(p=>matchIngredient(p.name,i.name)&&(!p.date||p.date>m.date)))g.needsReview=true;
+ for(const m of entries.filter(m=>!m.cooked)){for(const i of m.ingredients){
+  const key=canonicalIngredient(i.name);let g=groups.get(key);
+  if(!g){g={key,name:i.name,quantities:[],meals:[],requirements:[],excluded:false};groups.set(key,g)}
+  g.excluded=g.excluded||exclusions.some(x=>nameKey(i.name).includes(x));g.quantities.push(i.quantity);g.meals.push(m.title);g.requirements.push({date:m.date,quantity:i.quantity});
  }}
-  return [...groups.values()].map(g=>{
-  const matches=available.filter(p=>matchIngredient(p.name,g.name));
-  let quantityStatus='Verify stock and recipe amounts.';
-  if(!g.needsReview&&matches.length===1&&knownStock(matches[0])){
-   const stock=matches[0],required=g.quantities.map(q=>needInUnit(q,stock.unit));
-   if(required.every(n=>n!==null)){
-    const needed=roundAmount(required.reduce((a,b)=>a+b,0)),short=roundAmount(Math.max(0,needed-stock.quantity));
-    g.needsReview=short>0;quantityStatus='Required: '+needed+' '+stock.unit+' | recorded stock: '+stock.quantity+' '+stock.unit+(short>0?' | short by '+short+' '+stock.unit:' | recorded stock covers this plan');
-   }else quantityStatus='Units or recipe measures differ; check manually.';
-  }else if(g.needsReview)quantityStatus='Not safely matched for all planned dates; review or shop.';
-  return {...g,total:summarizeAmounts(g.quantities),meals:[...new Set(g.meals)],quantityStatus}
- }).sort((a,b)=>Number(b.needsReview)-Number(a.needsReview)||a.name.localeCompare(b.name))
+ return [...groups.values()].map(g=>{
+  const matches=available.filter(p=>matchIngredient(p.name,g.name)&&!p.hold&&p.quantity!==0&&(!p.date||p.date>day()));
+  const measures=new Map(),reasons=new Set();let unknown=0;
+  if(g.excluded)reasons.add('Excluded ingredient — revise the plan before buying.');
+  for(const req of g.requirements){
+   const part=amountParts(req.quantity);if(!part||!validDay(req.date)){unknown++;reasons.add('Recipe amount or cooking date needs review.');continue}
+   const unit=shoppingUnit(part.unit),amount=convertAmount(part.amount,part.unit,unit);
+   if(!measures.has(unit))measures.set(unit,[]);
+   measures.get(unit).push({date:req.date,amount});
+  }
+  const totals=[];
+  if(!g.excluded)for(const [unit,demands] of measures){
+   const lots=matches.filter(p=>knownStock(p)&&shoppingUnit(p.unit)===unit).map(p=>({date:p.date||'',remaining:convertAmount(p.quantity,p.unit,unit)})).sort((a,b)=>(a.date||'9999-12-31').localeCompare(b.date||'9999-12-31'));
+   let required=0,fromPantry=0,short=0;
+   for(const demand of demands.sort((a,b)=>a.date.localeCompare(b.date))){
+    required+=demand.amount;let need=demand.amount;
+    const date=demand.date<day()?day():demand.date;
+    for(const lot of lots){if(lot.date&&lot.date<=date)continue;const take=Math.min(need,lot.remaining);lot.remaining-=take;need-=take;fromPantry+=take;if(need<=1e-9)break}
+    short+=Math.max(0,need);
+    if(need>1e-9&&matches.some(p=>(!p.date||p.date>date)&&(!knownStock(p)||shoppingUnit(p.unit)!==unit)))reasons.add('Some saved stock has unknown or incompatible quantities; check before purchasing.');
+   }
+   totals.push({unit,required:roundAmount(required),fromPantry:roundAmount(fromPantry),short:roundAmount(short)});
+  }
+  const shortfalls=totals.filter(t=>t.short>0),shortText=shortfalls.map(t=>shoppingAmount(t.short,t.unit)).join(' + ');
+  const classification=reasons.size?'review':shortfalls.length?'buy':'covered';
+  const quantityStatus=g.excluded?'Excluded ingredient; do not buy until you revise the plan.':[
+   ...totals.map(t=>'Need '+shoppingAmount(t.required,t.unit)+' | from pantry '+shoppingAmount(t.fromPantry,t.unit)+' | '+(t.short?'measured shortfall '+shoppingAmount(t.short,t.unit):'covered')),
+   ...reasons
+  ].join('; ')||'Amounts need review.';
+  const action=classification==='buy'?'Buy '+shortText:classification==='covered'?'Covered by recorded pantry':g.excluded?'Review exclusion':shortText?'Review measured shortfall '+shortText:'Check quantities';
+  return {...g,total:summarizeAmounts(g.quantities),meals:[...new Set(g.meals)],totals,unknown,shortfalls,classification,needsReview:classification!=='covered',quantityStatus,action}
+ }).sort((a,b)=>['buy','review','covered'].indexOf(a.classification)-['buy','review','covered'].indexOf(b.classification)||a.name.localeCompare(b.name))
 }
-function listKey(g){return JSON.stringify([g.key,g.total,g.needsReview,g.quantityStatus,$('planStart').value])}
+function listKey(g){return JSON.stringify([g.key,g.total,g.classification,g.quantityStatus,$('planStart').value])}
+function shoppingStatus(groups){
+ return groups.filter(g=>g.classification==='buy').length+' to buy | '+groups.filter(g=>g.classification==='review').length+' to review | '+groups.filter(g=>g.classification==='covered').length+' covered | '+groups.filter(g=>g.classification!=='covered'&&shoppingChecked[listKey(g)]).length+' checked. Verify actual stock and storage before shopping.';
+}
 function drawShopping(){
- const groups=buildShopping(visiblePlan()),missing=$('shoppingMissing'),have=$('shoppingHave');missing.replaceChildren();have.replaceChildren();
+ const groups=buildShopping(visiblePlan()),containers={buy:$('shoppingMissing'),review:$('shoppingReview'),covered:$('shoppingHave')};for(const box of Object.values(containers))box.replaceChildren();
  for(const g of groups){
-  const label=el('label',undefined,'shopping-item'),c=el('input'),body=el('span');c.type='checkbox';c.checked=!!shoppingChecked[listKey(g)];c.onchange=()=>{shoppingChecked[listKey(g)]=c.checked;store('snapdish-shopping-v6',shoppingChecked);status('shoppingStatus',groups.filter(x=>shoppingChecked[listKey(x)]).length+' of '+groups.length+' items checked.')};
-  body.append(el('strong',(g.excluded?'REVIEW EXCLUSION: ':'')+g.name+' - '+g.total),el('small',(g.excluded?'Excluded ingredient; do not buy until you revise the plan. ':'')+g.meals.join(', ')+' | '+g.quantityStatus));label.append(c,body);(g.needsReview?missing:have).append(label);
+  const body=el('span');body.append(el('strong',g.name+' — '+g.action),el('small',g.meals.join(', ')+' | '+g.quantityStatus));
+  if(g.classification==='covered'){const row=el('div',undefined,'shopping-item');row.append(body);containers.covered.append(row);continue}
+  const label=el('label',undefined,'shopping-item'),c=el('input');c.type='checkbox';c.checked=!!shoppingChecked[listKey(g)];c.onchange=()=>{shoppingChecked[listKey(g)]=c.checked;store('snapdish-shopping-v6',shoppingChecked);status('shoppingStatus',shoppingStatus(groups))};
+  label.append(c,body);containers[g.classification].append(label);
  }
- if(!missing.children.length)missing.append(el('p','No items to buy or review in this view.','muted'));
- if(!have.children.length)have.append(el('p','No pantry quantity checks in this view.','muted'));
- status('shoppingStatus',groups.filter(x=>shoppingChecked[listKey(x)]).length+' of '+groups.length+' items checked. Quantities aggregate only identical units; check actual stock before buying.');
- $('exportShopping').disabled=!groups.length;$('uncheckShopping').disabled=!groups.length;
+ for(const [key,msg] of Object.entries({buy:'No measured purchases needed.',review:'No items requiring quantity review.',covered:'No fully covered items.'})){if(!containers[key].children.length)containers[key].append(el('p',msg,'muted'))}
+ status('shoppingStatus',shoppingStatus(groups));$('exportShopping').disabled=!groups.length;$('uncheckShopping').disabled=!groups.some(g=>g.classification!=='covered');
+}
+function shoppingListText(groups,restock,start){
+ const lines=['SnapDish shopping list — '+start+' to '+addDays(start,6),'Check actual stock, quantities, and food storage. Only uncooked planned meals in the selected week are included.'];
+ for(const [key,title] of [['buy','BUY'],['review','REVIEW BEFORE BUYING'],['covered','COVERED BY RECORDED PANTRY']]){
+  lines.push('',title);const items=groups.filter(g=>g.classification===key);
+  for(const g of items)lines.push((key==='covered'?'':shoppingChecked[listKey(g)]?'[x] ':'[ ] ')+g.name+' — '+g.action+' | '+g.quantityStatus);
+  if(!items.length)lines.push('None');
+ }
+ lines.push('','OPTIONAL RESTOCK',...restock.map(i=>'[ ] '+i.name+' (verify needed quantity)'));
+ return lines.join('\n');
 }
 function drawPlanner(){
  const box=$('planDays');box.replaceChildren();
- if(!validDay($('planStart').value))$('planStart').value=day();
- const entries=visiblePlan();
- for(let n=0;n<7;n++){const date=addDays($('planStart').value,n),col=el('article',undefined,'plan-day'),name=new Date(date+'T12:00:00').toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric'});col.append(el('h3',name));
+ $('planStart').value=planningWeek();
+ const entries=visiblePlan(),start=$('planStart').value;
+ $('weekRange').textContent=start+' to '+addDays(start,6)+' | '+new Set(entries.map(m=>m.date)).size+' of 7 days planned';weeklyPriorityNotice(start);
+ for(let n=0;n<7;n++){const date=addDays($('planStart').value,n),col=el('article',undefined,'plan-day'),name=new Date(date+'T12:00:00').toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'});col.append(el('h3',name));
  const meals=entries.filter(m=>m.date===date);if(!meals.length)col.append(el('p','No meal planned','muted'));
  for(const m of meals){const entry=el('div',undefined,'plan-entry'),det=el('details'),remove=el('button','Remove meal','subtle'),list=el('ul');remove.type='button';remove.onclick=()=>{mealPlan=mealPlan.filter(x=>x.id!==m.id);persistPlan()};
  m.ingredients.forEach(i=>list.append(el('li',i.quantity+' - '+i.name)));det.append(el('summary','Recipe details'),list);
  if(m.steps?.length){const steps=el('ol');m.steps.forEach(s=>steps.append(el('li',s)));det.append(steps)}else if(m.instructions)det.append(el('p',m.instructions,'source-instructions'));
  if(m.source)det.append(onlineLink('Recipe source',m.source));det.append(el('p','Check original cooking measures, storage history and safe preparation.','muted'));
- if(m.id===latestPlannedId){entry.className='plan-entry newly-planned';entry.append(el('p','Just selected','priority-mark'));}entry.append(el('h4',m.title),el('p',m.portions?m.portions+' servings':'Original quantities (yield unknown)','recipe-meta'),det,m.cooked?el('p','Cooked on '+m.cooked,'priority-mark'):cookControl(m),remove);col.append(entry)}
+ if(m.id===latestPlannedId){entry.className='plan-entry newly-planned';entry.append(el('p','Just selected','priority-mark'));}entry.append(el('h4',m.title),el('p',m.portions?m.portions+' servings':'Original quantities (yield unknown)','recipe-meta'));const priority=m.cooked||m.date<day()?[]:dateMatches(m,weeklyUrgentStock(start,stockForDate(m.date)));if(priority.length)entry.append(el('p','Use soon: '+priority.map(i=>i.name+' (review by '+i.date+')').join(', ')+' — check actual stock and storage.','priority-mark'));entry.append(det,m.cooked?cookedSummary(m):cookControl(m),remove);col.append(entry)}
  box.append(col)}
  drawShopping();drawRestock()
 }
 let weeklyDraft=[],weeklyBase='',weeklyContext='',weeklyBusy=false;
-function weeklyKey(){return JSON.stringify({pantry,preferences:prefs(),restrictions:$('restrictions').value,plan:mealPlan,start:$('planStart').value,cuisine:$('cuisine').value})}
+function weeklyKey(){return JSON.stringify({taste:tasteKey(),today:day(),pantry,preferences:prefs(),restrictions:$('restrictions').value,plan:mealPlan,start:$('planStart').value,cuisine:$('cuisine').value})}
+function weeklyUrgentStock(start,stock=eligiblePantry()){
+ const end=addDays(start,7);return stock.filter(i=>validDay(i.date)&&i.date<=end).sort((a,b)=>a.date.localeCompare(b.date)||a.name.localeCompare(b.name));
+}
+function dateMatches(m,stock){return stock.filter(i=>m.ingredients.some(x=>matchIngredient(i.name,x.name)))}
+function coveredByPlan(i,entries){return entries.some(m=>!m.cooked&&m.date>=day()&&m.date<i.date&&m.ingredients.some(x=>matchIngredient(i.name,x.name)))}
 function buildWeeklyDraft(recipes,start){
- const used=new Set(mealPlan.filter(m=>m.date>=start&&m.date<=addDays(start,6)).map(m=>nameKey(m.title))),covered=new Set(),rows=[];
+ const available=eligiblePantry(),urgent=weeklyUrgentStock(start,available),deadlines=[...new Set(urgent.map(i=>i.date))],entries=mealPlan.filter(m=>m.date>=start&&m.date<=addDays(start,6)),used=new Set(entries.map(m=>nameKey(m.title))),covered=new Set(urgent.filter(i=>coveredByPlan(i,mealPlan))),rows=[],p=prefs();
+ const excludes=$('restrictions').value.split(',').map(nameKey).filter(Boolean);
+ const pool=recipes.filter(m=>m.ingredients.every(i=>!excludes.some(x=>nameKey(i.name).includes(x))));
  for(let n=0;n<7;n++){
-  const date=addDays(start,n);if(mealPlan.some(m=>m.date===date))continue;
-  const stock=eligiblePantry().filter(i=>!i.date||i.date>date);
-  const matches=m=>stock.filter(i=>m.ingredients.some(x=>matchIngredient(i.name,x.name)));
-  const choices=recipes.filter(m=>!used.has(nameKey(m.title))&&matches(m).length>0&&passesPreferences(m));
-  choices.sort((a,b)=>rankRecipes(a,b)||matches(b).filter(i=>!covered.has(nameKey(i.name))).length-matches(a).filter(i=>!covered.has(nameKey(i.name))).length);
-  const m=choices[0];if(!m)continue;
-  used.add(nameKey(m.title));for(const i of matches(m))covered.add(nameKey(i.name));
-  rows.push({date,meal:m,selected:true,matched:matches(m).map(i=>i.name)});
+  const date=addDays(start,n);if(date<day()||entries.some(m=>m.date===date))continue;
+  const stock=stockForDate(date,available);
+  const choices=pool.filter(m=>dateMatches(m,stock).length>0&&passesPreferences(m,stock)).map(m=>{
+   const matched=dateMatches(m,stock),priority=urgent.filter(i=>matched.includes(i)&&!covered.has(i));
+   return {m,matched,priority};
+  });
+  choices.sort((a,b)=>{
+   if(p.prioritizeSoon)for(const deadline of deadlines){const diff=b.priority.filter(i=>i.date===deadline).length-a.priority.filter(i=>i.date===deadline).length;if(diff)return diff;}
+   return Number(used.has(nameKey(a.m.title)))-Number(used.has(nameKey(b.m.title)))||missingCount(a.m,stock)-missingCount(b.m,stock)||personalizationScore(b.m)-personalizationScore(a.m)||(recipeTime(a.m)??999)-(recipeTime(b.m)??999)||a.m.title.localeCompare(b.m.title);
+  });
+  const choice=choices[0];if(!choice)continue;const {m,matched,priority}=choice,repeated=used.has(nameKey(m.title));
+  used.add(nameKey(m.title));for(const i of matched)covered.add(i);
+  rows.push({date,meal:m,selected:true,repeated,matched:matched.map(i=>i.name),priority:p.prioritizeSoon?priority.map(i=>({name:i.name,date:i.date})):[]});
  }return rows;
+}
+function weeklyPriorityNotice(start){
+ const first=nextOpenDay(start),urgent=weeklyUrgentStock(start).filter(i=>!coveredByPlan(i,mealPlan));
+ const early=urgent.filter(i=>!first||i.date<=first);
+ const box=$('weeklyPriorityNotice');
+ box.hidden=!early.length;
+ box.textContent=early.length?'Review before the next open meal day: '+early.map(i=>i.name+' (review by '+i.date+')').join(', ')+'. These items will not count as matches on or after their review date. Choose This week if an earlier day is available, or review storage and stock.':'';
 }
 function drawWeeklyDraft(){
  const box=$('weeklyDraft');box.replaceChildren();
  for(const row of weeklyDraft){const m=row.meal,c=el('input');c.type='checkbox';c.checked=row.selected;c.onchange=()=>{row.selected=c.checked;$('saveWeekly').disabled=!weeklyDraft.some(x=>x.selected)};
- const label=el('label',undefined,'check');label.append(c,el('strong',row.date+' | '+m.title));const card=el('article',undefined,'meal');card.append(label,el('p',(m.sourceProvider==='Forkue'?'Online recipe':'Offline recipe')+' | '+row.matched.length+' pantry match(es) | '+(m.ingredients.length-missingCount(m))+' total matches today','recipe-meta'),el('p','Use: '+row.matched.join(', '),'muted'));const missing=m.ingredients.filter(i=>!eligiblePantry().some(p=>matchIngredient(p.name,i.name)&&(!p.date||p.date>row.date)));if(missing.length)card.append(el('p','Buy or review: '+missing.map(i=>i.name).join(', '),'muted'));card.append(onlineCard({...m,cuisine:m.cuisine||'Local recipe',category:m.category||'Meal',matched:m.ingredients.length-missingCount(m),missing:missingCount(m)}));box.append(card)}
+ const label=el('label',undefined,'check');label.append(c,el('strong',new Date(row.date+'T12:00:00').toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'})+' | '+m.title+(row.repeated?' (repeat recipe)':'')));const card=el('article',undefined,'meal'),stock=stockForDate(row.date),missing=m.ingredients.filter(i=>!stock.some(p=>matchIngredient(p.name,i.name)));
+ card.append(label,el('p',(m.sourceProvider==='Forkue'?'Online recipe':'Offline recipe')+' | '+(m.ingredients.length-missing.length)+' of '+m.ingredients.length+' ingredients matched for this day','recipe-meta'),el('p','Use: '+row.matched.join(', '),'muted'));
+ if(row.priority.length)card.append(el('p','Prioritized to use soon: '+row.priority.map(i=>i.name+' (review by '+i.date+')').join(', '),'priority-mark'));
+ if(missing.length)card.append(el('p','Buy or review: '+missing.map(i=>i.name).join(', '),'muted'));
+ card.append(onlineCard({...m,ingredients:m.ingredients.map(i=>({...i,inPantry:!missing.includes(i)})),cuisine:m.cuisine||'Local recipe',category:m.category||'Meal',matched:m.ingredients.length-missing.length,missing:missing.length},row.date));box.append(card)}
+
  $('saveWeekly').disabled=!weeklyDraft.some(x=>x.selected);
 }
 async function generateWeekly(){
- if(weeklyBusy)return;const start=$('planStart').value;
- if(!validDay(start)||start<day())return status('weeklyStatus','Choose today or a future start date.');
+ if(weeklyBusy)return;const start=planningWeek();$('planStart').value=start;
+ if(!nextOpenDay(start))return status('weeklyStatus','No open future days in this week. Choose Next week.');
  if(!eligiblePantry().length)return status('weeklyStatus','Confirm storage details for at least one saved pantry ingredient first. Held items are not used.');
  weeklyBusy=true;$('generateWeekly').disabled=true;$('saveWeekly').disabled=true;weeklyDraft=[];drawWeeklyDraft();weeklyBase=start;weeklyContext=weeklyKey();
- const pool=[],seen=new Set(),add=items=>{for(const m of items||[]){if(!m?.title||!Array.isArray(m.ingredients)||!m.ingredients.length||seen.has(nameKey(m.title)))continue;seen.add(nameKey(m.title));pool.push(m)}};
+ const pool=[],seen=new Set(),selectedCuisine=$('cuisine').value||'Any',add=items=>{for(const m of items||[]){if(!m?.title||!Array.isArray(m.ingredients)||!m.ingredients.length||seen.has(nameKey(m.title))||(selectedCuisine!=='Any'&&nameKey(m.cuisine||'')!==nameKey(selectedCuisine)))continue;seen.add(nameKey(m.title));pool.push(m)}};add(favoriteRecipes);
  let source='';try{
   status('weeklyStatus','Finding recipes that match your saved groceries...');
   const local=await fetch('/api/plan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inventory:pantry,confirmed:true,restrictions:$('restrictions').value,prior_titles:[],preferences:{maxMinutes:Number(prefs().maxTime),simple:prefs().mealStyle==='simple'}})});if(local.ok)add((await local.json()).meals);
-  for(let page=1;page<=3;page++){const r=await fetch('/api/online-recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inventory:pantry,restrictions:$('restrictions').value,recommend:true,cuisine:$('cuisine').value,page})});if(!r.ok)break;const d=await r.json();add(d.recipes);source=d.fallbackReason?'Online unavailable; used offline fallback. ':'Online discovery included. ';if(!d.hasMore)break;}
+  const searches=selectedCuisine==='Any'?preferredCuisines().map(cuisine=>({cuisine,page:1})):[];for(let page=1;searches.length<3;page++)searches.push({cuisine:selectedCuisine,page});const ended=new Set();for(const q of searches){if(ended.has(q.cuisine))continue;const r=await fetch('/api/online-recipes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({inventory:pantry,restrictions:$('restrictions').value,recommend:true,cuisine:q.cuisine,page:q.page})});if(!r.ok)continue;const d=await r.json();add(d.recipes);source=d.fallbackReason?'Online unavailable; used offline fallback. ':'Online discovery included. ';if(!d.hasMore)ended.add(q.cuisine);}
  }catch(e){source='Discovery could not finish; using available recipes. ';}
  finally{weeklyBusy=false;$('generateWeekly').disabled=false;}
  if(weeklyContext!==weeklyKey())return status('weeklyStatus','Pantry, filters or plan changed. Generate again.');
- weeklyDraft=buildWeeklyDraft(pool,start);drawWeeklyDraft();status('weeklyStatus',source+weeklyDraft.length+' meal(s) suggested. Review missing ingredients and portions, then save selected meals. Existing days stay untouched. Quantities and storage must be checked; stock is not reserved.');
+ weeklyDraft=buildWeeklyDraft(pool,start);drawWeeklyDraft();const uncovered=prefs().prioritizeSoon?weeklyUrgentStock(start).filter(i=>!coveredByPlan(i,mealPlan)&&!weeklyDraft.some(r=>r.date<i.date&&r.matched.some(n=>matchIngredient(n,i.name)))):[];status('weeklyStatus',source+weeklyDraft.length+' meal(s) assigned in Monday-Sunday order, one per open future day. Earlier review dates are prioritized when enabled, followed by pantry matches and your taste preferences. Review and save selected meals. If variety is limited, repeats are labeled. Existing days stay untouched. Unmatched days stay open; quantities and storage must be checked.'+(uncovered.length?' Not assigned before review: '+uncovered.map(i=>i.name+' ('+i.date+')').join(', ')+'. Check these items separately.':''));
 }
 function saveWeekly(){
  if(weeklyBusy||weeklyContext!==weeklyKey())return status('weeklyStatus','Pantry or plan changed. Generate again.');
  const chosen=weeklyDraft.filter(x=>x.selected);if(!chosen.length)return;
+ if(chosen.some(x=>x.date<day()||mealPlan.some(m=>m.date===x.date)))return status('weeklyStatus','Dates or planned meals changed. Generate again.');
  if(mealPlan.length+chosen.length>100)return status('weeklyStatus','Meal plan limit reached.');
  const next=[...mealPlan];for(const row of chosen){const m=row.meal,b=Number(m.servings),t=Number(prefs().usualServings),valid=Number.isInteger(b)&&b>=1&&b<=24&&Number.isInteger(t)&&t>=1&&t<=24;next.push({id:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9),date:row.date,title:m.title,portions:valid?t:null,ingredients:m.ingredients.map(i=>({name:i.name,quantity:scaleQuantity(i.quantity,valid?t/b:1)})),instructions:m.instructions||'',steps:m.steps||[],source:m.source||'',cuisine:m.cuisine||'Local recipe'})}
  if(!persistKitchen(pantry,next,usageLog))return status('weeklyStatus','Could not save. Your existing plan is unchanged.');
  mealPlan=next;shoppingChecked={};store('snapdish-shopping-v6',shoppingChecked);weeklyDraft=[];drawWeeklyDraft();drawPlanner();status('weeklyStatus',chosen.length+' meals saved to your weekly plan. Shopping list updated.');status('plannerStatus',chosen.length+' meals added successfully.');
 }
 $('generateWeekly').onclick=generateWeekly;$('saveWeekly').onclick=saveWeekly;
-const savedPlanStart=read('snapdish-plan-start-v12','');$('planStart').value=validDay(savedPlanStart)&&savedPlanStart>=day()?savedPlanStart:day();$('planStart').onchange=()=>{store('snapdish-plan-start-v12',$('planStart').value);latestPlannedId='';status('plannerStatus','');drawPlanner()};$('todayPlan').onclick=()=>{$('planStart').value=day();store('snapdish-plan-start-v12',day());latestPlannedId='';status('plannerStatus','');drawPlanner()};
+function choosePlanWeek(date){
+ $('planStart').value=mondayOf(date)||mondayOf(day());store('snapdish-plan-start-v12',$('planStart').value);latestPlannedId='';weeklyDraft=[];weeklyContext='';drawWeeklyDraft();status('weeklyStatus','Choose recipes for this Monday-Sunday week. Past days are not filled.');status('plannerStatus','');drawPlanner();
+}
+const savedPlanStart=read('snapdish-plan-start-v12','');$('planStart').value=preferredWeek(savedPlanStart,day(),mealPlan);$('planStart').onchange=()=>choosePlanWeek($('planStart').value);$('todayPlan').onclick=()=>choosePlanWeek(day());$('nextWeekPlan').onclick=()=>choosePlanWeek(addDays(planningWeek(),7));
+$('showShopping').onclick=()=>{const panel=$('shoppingPanel');panel.open=true;panel.scrollIntoView({behavior:'smooth',block:'start'});};
 $('uncheckShopping').onclick=()=>{shoppingChecked={};store('snapdish-shopping-v6',shoppingChecked);drawShopping()};
-$('exportShopping').onclick=()=>{const groups=buildShopping(visiblePlan());const restock=restockItems().filter(i=>restockChecked.includes(nameKey(i.name)));const lines=['SnapDish shopping list - '+$('planStart').value,'Check actual stock, quantities, and food storage.','','BUY OR REVIEW',...groups.filter(g=>g.needsReview).map(g=>(shoppingChecked[listKey(g)]?'[x] ':'[ ] ')+(g.excluded?'REVIEW EXCLUSION: ':'')+g.name+' - '+g.total+' | '+g.quantityStatus),'','OPTIONAL RESTOCK',...restock.map(i=>'[ ] '+i.name+' (verify needed quantity)'),'','CHECK PANTRY QUANTITIES',...groups.filter(g=>!g.needsReview).map(g=>(shoppingChecked[listKey(g)]?'[x] ':'[ ] ')+(g.excluded?'REVIEW EXCLUSION: ':'')+g.name+' - '+g.total+' | '+g.quantityStatus)];const url=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/plain'})),a=el('a');a.href=url;a.download='snapdish-shopping-list.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+$('exportShopping').onclick=()=>{const groups=buildShopping(visiblePlan()),restock=restockItems().filter(i=>restockChecked.includes(nameKey(i.name)));const text=shoppingListText(groups,restock,planningWeek());const url=URL.createObjectURL(new Blob([text],{type:'text/plain'})),a=el('a');a.href=url;a.download='snapdish-shopping-list.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+
 const unitOptions=[['','Choose unit'],['each','Each / count'],['g','Grams (g)'],['kg','Kilograms (kg)'],['oz','Ounces (oz)'],['lb','Pounds (lb)'],['ml','Milliliters (mL)'],['l','Liters (L)'],['cup','Cups'],['tbsp','Tablespoons'],['tsp','Teaspoons'],['clove','Cloves'],['can','Cans'],['bunch','Bunches'],['slice','Slices'],['package','Packages']];
 function validQuantity(i){return i.quantity==null||i.quantity===''||(typeof i.quantity==='number'&&Number.isFinite(i.quantity)&&i.quantity>=0&&i.quantity<=100000&&unitOptions.some(([v])=>v&&v===i.unit))}
 function roundAmount(n){return Math.round(n*1e6)/1e6}
@@ -549,47 +636,74 @@ function persistKitchen(nextPantry,nextPlan,nextLog,nextArchive=inventoryArchive
  if(!store('snapdish-kitchen-v7',{pantry:nextPantry,mealPlan:nextPlan,usageLog:nextLog,archive:nextArchive}))return false;
  store('snapdish-pantry-v3',nextPantry);store('snapdish-plan-v6',nextPlan);return true;
 }
-function synchronizeKitchen(){draft=pantry.map(i=>({...i}));drawDraft(false);editingPantry=false;store('snapdish-pending-draft-v8',null);shoppingChecked={};store('snapdish-shopping-v6',shoppingChecked);resetRecipes();resetOnline();drawPlanner();stats();drawInsights()}
-function proposeDeductions(m){
- const available=eligiblePantry(),groups=new Map();
+function synchronizeKitchen(){draft=pantry.map(i=>({...i}));drawDraft(false);editingPantry=false;store('snapdish-pending-draft-v8',null);shoppingChecked={};store('snapdish-shopping-v6',shoppingChecked);resetRecipes();resetOnline();drawPlanner();drawFavorites();historyStatus();stats();drawInsights()}
+function deductionPreview(m){
+ const available=eligiblePantry(),groups=new Map(),skipped=new Map();
  for(const i of m.ingredients){
-  const matches=available.filter(p=>matchIngredient(p.name,i.name));if(matches.length!==1||!knownStock(matches[0]))continue;
-  const p=matches[0],key=nameKey(p.name),proposed=needInUnit(i.quantity,p.unit);let g=groups.get(key);
-  if(!g){g={name:p.name,unit:p.unit,stock:p.quantity,amount:0,compatible:true,recipeAmounts:[]};groups.set(key,g)}
+  const key=canonicalIngredient(i.name),matches=available.filter(p=>matchIngredient(p.name,i.name));
+  if(matches.length!==1){skipped.set(key,{name:i.name,reason:matches.length?'Multiple matching pantry entries; review manually':'No eligible saved stock'});continue}
+  const p=matches[0];if(!knownStock(p)||!p.id){skipped.set(key,{name:i.name,reason:'Saved quantity or unit is unknown'});continue}
+  const proposed=needInUnit(i.quantity,p.unit);let g=groups.get(p.id);
+  if(!g){g={id:p.id,name:p.name,unit:p.unit,stock:p.quantity,amount:0,compatible:true,recipeAmounts:[]};groups.set(p.id,g)}
   g.recipeAmounts.push(i.quantity);if(proposed===null)g.compatible=false;else g.amount+=proposed;
  }
- return [...groups.values()].map(g=>({...g,amount:g.compatible?roundAmount(g.amount):null}))
+ const proposals=[...groups.values()].map(g=>{
+  const amount=g.compatible?roundAmount(g.amount):null;
+  const reason=amount===null?'Recipe quantity or unit needs review':amount>g.stock?'Recipe needs more than recorded stock':amount<=0?'No positive measured quantity':'';
+  return {...g,amount:reason?null:amount,reason};
+ });
+ for(const g of proposals)if(g.reason)skipped.set(canonicalIngredient(g.name),{name:g.name,reason:g.reason});
+ return {proposals,skipped:[...skipped.values()]};
 }
-function recordCooked(id,actual){
- if(busy||editingPantry)return 'Save pantry changes and finish any active scan or recipe generation first.';
+function proposeDeductions(m){return deductionPreview(m).proposals}
+function recordCooked(id,actual=null){
+ if(busy||editingPantry||weeklyBusy||onlineBusy)return 'Save pantry changes and finish any active scan or recipe generation first.';
  const meal=mealPlan.find(m=>m.id===id);if(!meal||meal.cooked)return 'Meal is already cooked or no longer in the plan.';
- const allowed=new Map(proposeDeductions(meal).map(g=>[nameKey(g.name),g]));
+ const preview=deductionPreview(meal),allowed=new Map(preview.proposals.map(g=>[g.id,g]));
+ if(actual===null)actual=preview.proposals.filter(g=>g.amount!==null).map(g=>({id:g.id,name:g.name,unit:g.unit,amount:g.amount}));
  if(!Array.isArray(actual))return 'Invalid deductions.';
- const next=pantry.map(i=>({...i})),events=[],seen=new Set();
+ const next=pantry.map(i=>({...i})),events=[],seen=new Set(),deductions=[];
  for(const a of actual){
-  const key=nameKey(a.name),g=allowed.get(key),p=next.find(i=>nameKey(i.name)===key);
-  if(!g||!p||seen.has(key)||a.unit!==p.unit||!Number.isFinite(a.amount)||a.amount<0||a.amount>p.quantity)return 'Review amounts: each must be within confirmed stock in the recorded unit.';
-  seen.add(key);
-  if(a.amount===0)continue;
-  p.quantity=roundAmount(p.quantity-a.amount);
-  events.push({type:'used',date:day(),name:p.name,amount:a.amount,unit:p.unit,meal:meal.title,soon:!!p.date&&p.date>day()&&p.date<=addDays(day(),3),sample:!!p.sample});
+  const g=allowed.get(a.id),p=next.find(i=>i.id===a.id);
+  if(!g||!p||seen.has(a.id)||a.unit!==p.unit||!Number.isFinite(a.amount)||a.amount<0||a.amount>p.quantity)return 'Review amounts: each must be within confirmed stock in the recorded unit.';
+  seen.add(a.id);
+  const amount=roundAmount(a.amount);if(amount===0)continue;
+  p.quantity=roundAmount(p.quantity-amount);
+  const usedUp=p.quantity===0;deductions.push({name:p.name,amount,unit:p.unit,remaining:p.quantity,usedUp});
+  events.push({type:'used',date:day(),name:p.name,amount,unit:p.unit,meal:meal.title,mealId:meal.id,soon:!!p.date&&p.date>day()&&p.date<=addDays(day(),3),sample:!!p.sample});
  }
- const nextPlan=mealPlan.map(m=>m.id===id?{...m,cooked:day()}:m),nextLog=[{type:'cooked',date:day(),meal:meal.title},...events,...usageLog];
+ const deductedNames=new Set(deductions.map(d=>canonicalIngredient(d.name)));
+ const skipped=[...new Map([...preview.skipped,...preview.proposals.filter(g=>!deductedNames.has(canonicalIngredient(g.name))).map(g=>({name:g.name,reason:g.reason||'No deduction confirmed'}))].filter(x=>!deductedNames.has(canonicalIngredient(x.name))).map(x=>[canonicalIngredient(x.name),x])).values()];
+ const nextPlan=mealPlan.map(m=>m.id===id?{...m,cooked:day(),deductions,deductionSkipped:skipped}:m),nextLog=[{type:'cooked',date:day(),meal:meal.title,mealId:meal.id,cuisine:meal.cuisine||'',source:meal.source||''},...events,...usageLog];
  if(!commitInventory(next,nextPlan,nextLog))return 'Could not save. No deductions were applied.';
  mealPlan=nextPlan;usageLog=nextLog;synchronizeKitchen();return '';
 }
+function cookedSummary(m){
+ const box=el('div',undefined,'cook-summary');box.append(el('p','Cooked on '+m.cooked,'priority-mark'));
+ if(Array.isArray(m.deductions)){
+  const list=el('ul');for(const d of m.deductions)list.append(el('li',d.name+': −'+d.amount+' '+d.unit+' | '+(d.usedUp?'Used up; moved to history':d.remaining+' '+d.unit+' remaining after this meal')));
+  box.append(el('p',m.deductions.length? 'Pantry updated:':'No quantities deducted.','muted'));if(m.deductions.length)box.append(list);
+ }
+ if(m.deductionSkipped?.length)box.append(el('p','Not deducted: '+m.deductionSkipped.map(d=>d.name+' ('+d.reason+')').join('; '),'notice'));
+ return box;
+}
 function cookControl(m){
- const det=el('details',undefined,'cook-review'),sum=el('summary','Mark cooked & update pantry'),body=el('div'),check=el('input'),btn=el('button','Confirm cooked','primary'),note=el('p','','status');
- check.type='checkbox';btn.type='button';btn.disabled=true;check.onchange=()=>btn.disabled=!check.checked;det.append(sum,body);
- const inputs=[];
- const proposals=proposeDeductions(m);
- body.append(el('p','Review actual amounts used. Only compatible, verified pantry quantities are deducted. Leave unknown amounts blank to skip.','muted'));
- for(const g of proposals){const input=el('input');input.type='number';input.min='0';input.max=String(g.stock);input.step='any';input.value=g.amount==null?'':String(g.amount);input.placeholder='Actual amount used';inputs.push({g,input});body.append(field(g.name+' ('+g.unit+') | stock: '+g.stock+' | recipe: '+g.recipeAmounts.join(' + '),input))}
- const unmatched=m.ingredients.filter(i=>!proposals.some(g=>matchIngredient(g.name,i.name)));
- if(unmatched.length)body.append(el('p','No automatic deduction (unknown, unavailable or untracked): '+unmatched.map(i=>i.name).join(', '),'notice'));
- const confirmLabel=el('label',undefined,'check');confirmLabel.append(check,el('span','I cooked this meal and verified these actual amounts.'));
- btn.onclick=()=>{if(!check.checked)return;const result=recordCooked(m.id,inputs.filter(x=>x.input.value!=='').map(({g,input})=>({name:g.name,unit:g.unit,amount:Number(input.value)})));if(result)note.textContent=result;else status('plannerStatus','Meal marked cooked; confirmed quantities deducted. Shopping list updated.')};
- body.append(confirmLabel,btn,note);return det;
+ const wrap=el('div',undefined,'cook-actions'),preview=deductionPreview(m),automatic=preview.proposals.filter(g=>g.amount!==null),note=el('p','','status');
+ const auto=el('button',automatic.length?'Mark cooked & deduct automatically':'Mark cooked (no automatic deductions)','primary');auto.type='button';note.setAttribute('role','status');
+ wrap.append(el('p','When you cook the planned portions, SnapDish can use the recipe amounts to update your saved pantry. Check that the amounts below match what you actually used.','muted'));
+ if(automatic.length){const list=el('ul',undefined,'cook-preview');for(const g of automatic)list.append(el('li',g.name+': −'+g.amount+' '+g.unit+' | '+roundAmount(g.stock-g.amount)+' '+g.unit+' left'));wrap.append(list)}
+ if(preview.skipped.length)wrap.append(el('p','Will skip: '+preview.skipped.map(g=>g.name+' ('+g.reason+')').join('; ')+'. Adjust actual amounts or update pantry separately if needed.','notice'));
+ auto.onclick=()=>{const current=mealPlan.find(x=>x.id===m.id);if(!current||current.cooked){note.textContent='Meal already marked cooked.';return}if(JSON.stringify(deductionPreview(current))!==JSON.stringify(preview)){note.textContent='Pantry changed. Reopen Plan to review updated amounts.';return}const result=recordCooked(m.id);if(result)note.textContent=result;else status('plannerStatus','Meal marked cooked. Pantry, ingredient history and shopping list updated.')};
+ wrap.append(auto,note);
+ if(preview.proposals.length){
+  const det=el('details',undefined,'cook-review'),body=el('div'),btn=el('button','Confirm cooked with these amounts','secondary'),inputs=[];btn.type='button';
+  det.append(el('summary','Adjust actual quantities'),body);
+  body.append(el('p','Edit quantities in their saved units. Leave blank or enter 0 to skip.','muted'));
+  for(const g of preview.proposals){const input=el('input');input.type='number';input.min='0';input.max=String(g.stock);input.step='any';input.value=g.amount==null?'':String(g.amount);input.placeholder='Actual amount used';inputs.push({g,input});body.append(field(g.name+' ('+g.unit+') | stock: '+g.stock+' | recipe: '+g.recipeAmounts.join(' + '),input))}
+  btn.onclick=()=>{const current=mealPlan.find(x=>x.id===m.id);if(!current||JSON.stringify(deductionPreview(current))!==JSON.stringify(preview)){note.textContent='Meal or pantry changed. Reopen Plan to review updated amounts.';return}const result=recordCooked(m.id,inputs.filter(x=>x.input.value!=='').map(({g,input})=>({id:g.id,name:g.name,unit:g.unit,amount:Number(input.value)})));if(result)note.textContent=result;else status('plannerStatus','Meal marked cooked. Confirmed quantities deducted and shopping list updated.')};
+  body.append(btn);wrap.append(det);
+ }
+ return wrap;
 }
 function recordDiscard(name,amount,unit){
  if(busy||editingPantry)return 'Save pantry edits and finish active requests first.';
@@ -641,7 +755,7 @@ function showScreen(id){
  if(!screenIds.includes(id))id='home';for(const key of screenIds)$(key).hidden=key!==id;
  if(typeof document.querySelectorAll==='function')for(const a of document.querySelectorAll('.app-nav a')){if(a.dataset.screen===id)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')}
  if(typeof window!=='undefined')window.scrollTo(0,0);
- if(id==='analytics'||id==='home')drawInsights();if(id==='pantry'||id==='home')drawLifecycle();if(id==='pantry')drawPantryOverview();if(id==='planner')drawPlanner();if(isQueue&&typeof window!=='undefined')$('dueInventory').scrollIntoView({behavior:'smooth',block:'start'});
+ if(id==='analytics'||id==='home')drawInsights();if(id==='pantry'||id==='home')drawLifecycle();if(id==='pantry')drawPantryOverview();if(id==='planner')drawPlanner();if(id==='recipes')drawFavorites();if(isQueue&&typeof window!=='undefined')$('dueInventory').scrollIntoView({behavior:'smooth',block:'start'});
 }
 function navigate(id){if(typeof window!=='undefined'){if(window.location.hash!=='#'+id)window.location.hash=id;showScreen(id)}else showScreen(id)}
 function selectRecipeMode(mode){$('localMode').hidden=mode!=='local';$('onlineMode').hidden=mode!=='online';$('tabLocal').setAttribute('aria-pressed',String(mode==='local'));$('tabOnline').setAttribute('aria-pressed',String(mode==='online'))}
@@ -843,12 +957,58 @@ function queueReminderSync(){
  const items=[...pantry.filter(p=>!p.sample&&!p.hold&&p.date&&p.quantity!==0),...inventoryArchive.filter(a=>!a.sample&&!a.resolved&&a.reason==='review-due')].map(i=>({name:i.name,date:i.date})).slice(0,90);
  reminderChain=reminderChain.catch(()=>{}).then(()=>groceryCall({enabled:true,items},'reminders')).then(d=>status('backgroundStatus','Local reminder file synced: '+d.count+' items. Install the Windows task to receive alerts with the app closed.')).catch(e=>status('backgroundStatus','Reminder file not synced: '+e.message));
 }
+const favoriteStorage='snapdish-favorite-recipes-v19';
+function safeRecipeUrl(value){try{const u=new URL(value);return u.protocol==='https:'?u.href:''}catch{return ''}}
+function favoriteKey(m){return nameKey(m.title||'')+'|'+safeRecipeUrl(m.source)}
+function favoriteSnapshot(m){
+ if(!m||typeof m.title!=='string'||!m.title.trim()||!Array.isArray(m.ingredients)||!m.ingredients.length)return null;
+ const out={title:m.title.slice(0,160),cuisine:String(m.cuisine||'Other').slice(0,80),category:String(m.category||'Meal').slice(0,80),source:safeRecipeUrl(m.source),sourceProvider:m.sourceProvider==='Forkue'?'Forkue':'Local recipe',image:safeRecipeUrl(m.image),imageCredit:String(m.imageCredit||'').slice(0,200),description:String(m.description||'').slice(0,500),embed:safeRecipeUrl(m.embed),servings:Number.isInteger(m.servings)?m.servings:null,ingredients:m.ingredients.slice(0,60).filter(i=>i&&typeof i.name==='string').map(i=>({name:i.name.slice(0,160),quantity:String(i.quantity||'Not specified').slice(0,120),original:typeof i.original==='string'?i.original.slice(0,300):''})),steps:Array.isArray(m.steps)?m.steps.filter(x=>typeof x==='string').slice(0,50).map(x=>x.slice(0,1000)):[],instructions:String(m.instructions||'').slice(0,6000)};
+ for(const key of ['preparation_minutes','cooking_minutes','total_minutes'])out[key]=Number.isFinite(m[key])?m[key]:null;
+ if(out.sourceProvider==='Forkue'&&(!out.source.startsWith('https://forkue.com/')||!out.embed.startsWith('https://forkue.com/')))return null;
+ return out.ingredients.length?out:null;
+}
+const storedFavorites=read(favoriteStorage,[]);
+let favoriteRecipes=Array.isArray(storedFavorites)?storedFavorites.map(favoriteSnapshot).filter(Boolean).slice(0,50):[];
+function isFavorite(m){return favoriteRecipes.some(f=>favoriteKey(f)===favoriteKey(m))}
+function recipeExcluded(m){const exclusions=$('restrictions').value.split(',').map(nameKey).filter(Boolean);return m.ingredients.some(i=>exclusions.some(x=>nameKey(i.name).includes(x)))}
+function preferredCuisines(){const p=prefs();return [...new Set([p.preferredCuisine,p.secondCuisine].filter(c=>c&&c!=='Any'))]}
 function historyScore(m){
  if(!$('learnHistory').checked)return 0;
- const cooked=usageLog.filter(e=>e.type==='cooked'&&e.meal).slice(0,30),title=nameKey(m.title||'');
- const words=new Set(title.split(/\W+/).filter(w=>w.length>3));
- return cooked.reduce((score,e)=>score+(nameKey(e.meal)===title?3:[...words].some(w=>nameKey(e.meal).split(/\W+/).includes(w))?1:0),0);
+ const cooked=usageLog.filter(e=>e.type==='cooked'&&e.meal).slice(0,30),title=nameKey(m.title||''),cuisine=nameKey(m.cuisine||'');
+ const words=new Set(title.split(/\W+/).filter(w=>w.length>3&&!['with','recipe','easy','simple'].includes(w)));
+ return Math.min(10,cooked.reduce((score,e)=>{
+  if(nameKey(e.meal)===title)return score+4;
+  if(cuisine&&cuisine!=='other'&&cuisine!=='local recipe'&&nameKey(e.cuisine||'')===cuisine)return score+2;
+  return score+([...words].some(w=>nameKey(e.meal).split(/\W+/).includes(w))?1:0);
+ },0));
 }
+function personalizationScore(m){return (isFavorite(m)?12:0)+(preferredCuisines().some(c=>nameKey(c)===nameKey(m.cuisine||''))?8:0)+historyScore(m)}
+function tasteKey(){return JSON.stringify({favorites:favoriteRecipes.map(favoriteKey),learn:$('learnHistory').checked,history:$('learnHistory').checked?usageLog.filter(e=>e.type==='cooked').slice(0,30).map(e=>[e.meal,e.cuisine,e.date]):[]})}
+function recommendationReason(m){
+ const reasons=[];if(isFavorite(m))reasons.push('Saved favorite');if(preferredCuisines().some(c=>nameKey(c)===nameKey(m.cuisine||'')))reasons.push('Preferred '+m.cuisine+' cuisine');if(historyScore(m)>0)reasons.push('Matches cooking history');
+ const note=el('p',reasons.join(' | '),'priority-mark');note.hidden=!reasons.length;return note;
+}
+function favoriteControl(m){
+ const btn=el('button',isFavorite(m)?'♥ Saved favorite':'♡ Save favorite','secondary favorite-toggle');btn.type='button';btn.setAttribute('aria-pressed',String(isFavorite(m)));btn.setAttribute('data-favorite-key',favoriteKey(m));
+ btn.onclick=()=>{
+  const current=isFavorite(m);const saved=current?null:favoriteSnapshot(m);
+  if(!current&&(!saved||favoriteRecipes.length>=50)){status('personalStatus',saved?'Favorite limit reached. Remove one first.':'This recipe could not be saved.');return}
+  const draftWasCurrent=!weeklyBusy&&weeklyDraft.length>0&&weeklyContext===weeklyKey();const next=current?favoriteRecipes.filter(f=>favoriteKey(f)!==favoriteKey(m)):[...favoriteRecipes,saved];
+  if(!store(favoriteStorage,next)){status('personalStatus','Could not save favorites on this device.');return}
+  favoriteRecipes=next;if(draftWasCurrent)weeklyContext=weeklyKey();btn.textContent=isFavorite(m)?'♥ Saved favorite':'♡ Save favorite';btn.setAttribute('aria-pressed',String(isFavorite(m)));
+  if(typeof document.querySelectorAll==='function')for(const other of document.querySelectorAll('[data-favorite-key]'))if(other.getAttribute('data-favorite-key')===favoriteKey(m)){other.textContent=isFavorite(m)?'♥ Saved favorite':'♡ Save favorite';other.setAttribute('aria-pressed',String(isFavorite(m)))}
+  drawFavorites();historyStatus();
+ };return btn;
+}
+function drawFavorites(){
+ const box=$('favoritesList');box.replaceChildren();$('favoriteCount').textContent=favoriteRecipes.length+' saved';
+ if(!favoriteRecipes.length){box.append(el('p','Save a favorite from Recipe Discovery or a weekly suggestion to find it here again.','muted'));return}
+ for(const recipe of favoriteRecipes){
+  if(!passesPreferences(recipe)){const row=el('article',undefined,'meal');row.append(el('h4',recipe.title),el('p','Not included under current filters or pantry availability.','muted'),favoriteControl(recipe));box.append(row);continue}
+  const stock=eligiblePantry(),missing=missingCount(recipe,stock),m={...recipe,ingredients:recipe.ingredients.map(i=>({...i,inPantry:stock.some(p=>matchIngredient(p.name,i.name))})),matched:recipe.ingredients.length-missing,missing};box.append(onlineCard(m));
+ }
+}
+function historyStatus(){const cuisines=preferredCuisines();status('personalStatus',(cuisines.length?'Preferred cuisines: '+cuisines.join(', ')+'. ':'No preferred cuisines selected. ')+favoriteRecipes.length+' favorite(s) saved. '+($('learnHistory').checked?'History ranking on.':'History ranking off.')+' Taste ranking runs on this device after pantry and review-date priorities.')}
 function drawWaste(){
  const entries=usageLog.filter(e=>!e.sample&&e.date>=addDays(day(),-29)&&['used','discarded'].includes(e.type));
  const used=entries.filter(e=>e.type==='used'),discarded=entries.filter(e=>e.type==='discarded'),unknown=discarded.filter(e=>!Number.isFinite(e.amount));
@@ -858,7 +1018,7 @@ function drawWaste(){
  if(!groups.size)box.append(el('p','No measured real-food activity in the last 30 days.','muted'));
 }
 function restockItems(){
- const result=[],seen=new Set();for(const i of inventoryArchive){const key=nameKey(i.name);if(i.sample||!i.resolved||!['used-up','depleted','already-used','discarded'].includes(i.reason)||i.archivedOn<addDays(day(),-14)||seen.has(key)||pantry.some(p=>nameKey(p.name)===key))continue;seen.add(key);result.push(i)}return result.slice(0,20)
+ const result=[],seen=new Set(),planned=new Set(buildShopping(visiblePlan()).map(g=>g.key));for(const i of inventoryArchive){const key=nameKey(i.name);if(planned.has(canonicalIngredient(i.name))||i.sample||!i.resolved||!['used-up','depleted','already-used','discarded'].includes(i.reason)||i.archivedOn<addDays(day(),-14)||seen.has(key)||pantry.some(p=>nameKey(p.name)===key))continue;seen.add(key);result.push(i)}return result.slice(0,20)
 }
 function drawRestock(){
  const box=$('restockList'),items=restockItems();box.replaceChildren();for(const i of items){const label=el('label',undefined,'check'),c=el('input');c.type='checkbox';c.checked=restockChecked.includes(nameKey(i.name));c.onchange=()=>{const k=nameKey(i.name);restockChecked=c.checked?[...new Set([...restockChecked,k])]:restockChecked.filter(x=>x!==k);store('snapdish-restock-v9',restockChecked);$('exportShopping').disabled=!buildShopping(visiblePlan()).length&&!restockItems().some(x=>restockChecked.includes(nameKey(x.name)))};label.append(c,el('span',i.name+' ('+i.reason.replaceAll('-',' ')+')'));box.append(label)}
@@ -1036,20 +1196,29 @@ function setupReceiptScanner(){
   finally{if(attempt===connectionAttempt)connect.disabled=false}
  };
  forget.onclick=()=>{dropSaved();remember.checked=false;code.value='';resetConnection();showConnection('Disconnected. Saved access code removed from this device.');};
- if(cloud){
-  const account=$('receiptAccount'),cloudStatus=$('cloudAuthStatus'),retry=$('cloudAuthRetry'),google=$('cloudGoogleSignIn'),signOut=$('cloudSignOut');
+ const cropPanel=$('receiptCropPanel'),cropPreview=$('receiptCropPreview'),cropConsent=$('receiptCropConsent'),localOnly=$('receiptLocalOnly'),edges=['receiptCropLeft','receiptCropTop','receiptCropRight','receiptCropBottom'].map($);
+ const nativeLocal=window.snapDishNativeLocalOnly===true,consentKey='snapdish-cloud-consent-v1';
+ let cloudAllowed=!!read(consentKey,false);
+ const cloudStatus=$('cloudAuthStatus'),enable=$('cloudAuthEnable'),del=$('cloudDeleteIdentity');
+ function localMode(){localOnly.checked=true;scan.textContent='Read receipt on this device';cropConsent.checked=false;cropPanel.hidden=true;}
+ if(nativeLocal){localMode();localOnly.disabled=true;settings.hidden=true;connection.hidden=true;$('receiptAccount').hidden=false;cloudStatus.textContent='This native release candidate uses local receipt recognition only. AI receipt access is available in the web beta.';}
+ else if(cloud){
+  const account=$('receiptAccount'),retry=$('cloudAuthRetry'),google=$('cloudGoogleSignIn'),signOut=$('cloudSignOut');
   account.hidden=false;
+  function showConsent(){enable.hidden=false;retry.hidden=google.hidden=signOut.hidden=del.hidden=true;settings.hidden=connection.hidden=true;cloudStatus.textContent='Local recognition is available. Enable optional AI access to create or restore a Firebase guest identity for receipt recognition.';localMode();}
   cloud.subscribe(state=>{
-   cloudStatus.textContent=state.message;retry.hidden=state.mode!=='error';google.hidden=!state.guest;signOut.hidden=!state.member;
-   settings.hidden=state.enabled;connection.hidden=state.enabled;
+   if(!cloudAllowed){showConsent();return}
+   cloudStatus.textContent=state.message;enable.hidden=true;retry.hidden=state.mode!=='error';google.hidden=!state.guest;signOut.hidden=!state.member;del.hidden=!state.enabled;
+   settings.hidden=state.enabled||state.mode!=='beta';connection.hidden=state.enabled||state.mode!=='beta';
    if(state.mode==='beta'&&remember.checked&&code.value)connect.onclick();
   });
+  enable.onclick=async()=>{if(!confirm('Enable AI receipt access? Firebase creates or restores an identity for access and usage limits. Your pantry stays on this device. Receipt content is shared only after your separate approval.'))return;if(!store(consentKey,true)){cloudStatus.textContent='Could not save the AI preference. Local recognition remains available.';return}cloudAllowed=true;localOnly.checked=false;cropPanel.hidden=!cropImage;scan.textContent='Read receipt with Gemini AI';enable.hidden=true;await cloud.initialize();};
   retry.onclick=()=>cloud.retry();
   google.onclick=async()=>{google.disabled=true;try{await cloud.signInGoogle()}catch(e){cloudStatus.textContent=e.message}finally{google.disabled=false}};
   signOut.onclick=async()=>{signOut.disabled=true;try{await cloud.signOut()}catch{cloudStatus.textContent='Could not sign out. Try again.'}finally{signOut.disabled=false}};
-  cloud.initialize();
+  del.onclick=async()=>{if(!confirm('Delete your Firebase AI identity and disconnect? Pantry and saved meals remain on this device. Future AI use requires enabling access again.'))return;del.disabled=true;try{await cloud.deleteIdentity();cloudAllowed=false;store(consentKey,false);dropSaved();code.value='';showConsent();cloudStatus.textContent='AI identity deleted. Local recognition remains available.'}catch(e){cloudStatus.textContent=e.message}finally{del.disabled=false}};
+  if(cloudAllowed)cloud.initialize();else showConsent();
  }else if(remember.checked&&code.value)connect.onclick();
- const cropPanel=$('receiptCropPanel'),cropPreview=$('receiptCropPreview'),cropConsent=$('receiptCropConsent'),localOnly=$('receiptLocalOnly'),edges=['receiptCropLeft','receiptCropTop','receiptCropRight','receiptCropBottom'].map($);
  let cropImage=null,cropData='',photoAttempt=0;
  const supportsCrop=typeof window.Image==='function'&&typeof URL.createObjectURL==='function';
  function resetCrop(){photoAttempt++;cropImage=null;cropData='';cropConsent.checked=false;cropPreview.removeAttribute?.('src');cropPanel.hidden=true;}
@@ -1059,7 +1228,7 @@ function setupReceiptScanner(){
   catch(e){status('receiptStatus',e.message)}
  }
  for(const edge of edges)edge.oninput=updateCrop;
- localOnly.onchange=()=>{cropPanel.hidden=localOnly.checked||!cropImage;cropConsent.checked=false;scan.textContent=localOnly.checked?'Read receipt on this device':'Read receipt with Gemini AI';};
+ localOnly.onchange=()=>{if(nativeLocal||(cloud&&!cloudAllowed)){localMode();return}cropPanel.hidden=localOnly.checked||!cropImage;cropConsent.checked=false;scan.textContent=localOnly.checked?'Read receipt on this device':'Read receipt with Gemini AI';};
  input.onchange=async()=>{
   if(parsing)return;resetCrop();receiptNeedsCorrection=false;raw.value='';date.value='';
   if(!input.files[0])return;
@@ -1085,7 +1254,7 @@ function setupReceiptScanner(){
     if(!cropData||!cropConsent.checked)return status('receiptStatus','Crop and review the photo, then check the permission box before reading.');
     const approvedCrop=cropData;
     status('receiptStatus','Connecting to Gemini image recognition...');
-    let access='';try{access=await cloud?.getToken()||''}catch{}
+    let access='';try{access=cloudAllowed?await cloud?.getToken()||'':''}catch{}
     if(!access&&receiptAIEndpoint(endpoint.value)===official+'/identify')access=code.value;
     if(access.length<24)return status('receiptStatus','AI is not connected. Retry the connection or use the local reader.');
     if(approvedCrop!==cropData||!cropConsent.checked||localOnly.checked)return status('receiptStatus','Crop changed. Review and approve it again.');
@@ -1101,10 +1270,10 @@ function setupReceiptScanner(){
    if(!result.items.length)return status('receiptStatus','No item lines found. Try a clearer photo or paste text with printed prices.');
    const lines=aiReceiptLines(result.items),attempt=connectionAttempt;
    let service=endpoint.value,access=code.value,publicAuth=false;
-   if(cloud){try{status('receiptStatus','Connecting to AI receipt service…');const session=await cloud.getToken();if(session){service=official;access=session;publicAuth=true}}catch{}}
+   if(cloud&&cloudAllowed&&!localOnly.checked&&!nativeLocal){try{status('receiptStatus','Connecting to AI receipt service…');const session=await cloud.getToken();if(session){service=official;access=session;publicAuth=true}}catch{}}
    
    let prefix='';
-   if(localOnly.checked){prefix='Local recognition only. ';}
+   if(localOnly.checked||nativeLocal||(cloud&&!cloudAllowed)){prefix='Local recognition only. ';}
    else if(!receiptAIEndpoint(service)||access.length<24){settings.open=true;prefix='AI not connected. ';}
    else if(!lines.length){prefix='No product fragments could safely be shared. ';}
    else if(!confirm('Use Gemini to identify these product-name fragments? Google may use free-tier requests to improve products. No photo, date, price or quantities are sent. Check for personal information. Cancel uses standard recognition instead.\n\n'+lines.map(l=>l.text).join('\n'))){prefix='AI sharing declined. ';}
@@ -1128,8 +1297,8 @@ function setupGrocery(){
  $('stopPhone').onclick=async()=>{try{drawPhoneState(await groceryCall({action:'stop'}))}catch(e){status('phoneStatus',e.message)}};
  $('importPhone').onclick=async()=>{if(groceryBusy)return;groceryBusy=true;try{await importPhoneScans()}catch(e){status('phoneStatus',e.message)}finally{groceryBusy=false}};
  setupReceiptScanner();
- $('learnHistory').checked=read('snapdish-history-personalization-v9',false);function historyStatus(){status('personalStatus',$('learnHistory').checked?'History ranking on: favors similar confirmed meals after pantry and use-soon priorities. No history is sent to AI.':'History ranking off.');}
- $('learnHistory').onchange=()=>{store('snapdish-history-personalization-v9',$('learnHistory').checked);historyStatus();resetRecipes();resetOnline()};historyStatus();
+ $('learnHistory').checked=read('snapdish-history-personalization-v9',false);
+ $('learnHistory').onchange=()=>{store('snapdish-history-personalization-v9',$('learnHistory').checked);historyStatus();resetRecipes();resetOnline();drawFavorites()};historyStatus();drawFavorites();
  $('saveBackgroundReminders').onclick=()=>{backgroundEnabled=true;store('snapdish-background-v9',true);queueReminderSync()};
  $('disableBackgroundReminders').onclick=async()=>{backgroundEnabled=false;store('snapdish-background-v9',false);try{await reminderChain;await groceryCall({enabled:false,items:[]},'reminders');status('backgroundStatus','Background snapshot disabled and cleared.')}catch(e){status('backgroundStatus','Could not clear the server file. Retry while the server is running.')}};
  if(typeof window!=='undefined'){queueReminderSync();groceryCall({action:'state'}).then(drawPhoneState).catch(()=>{});}
@@ -1173,5 +1342,5 @@ function setupMobileExtras(){
  $('mobileBatch').onchange=()=>{if(mobileWorking)return;mobileFiles=Array.from($('mobileBatch').files).slice(0,30);mobileIndex=0;mobileLoad()};
  $('mobileSkip').onclick=()=>{if(!mobileWorking)mobileAdvance()};
  const camera=$('barcodePhoto').onchange;$('barcodePhoto').onchange=async()=>{if(mobileWorking)return;mobileFiles=[];mobileIndex=0;$('mobileBatch').value='';$('mobileSkip').hidden=true;lastBarcodeProduct=null;$('barcodeCode').value='';$('barcodeName').value='';$('mobilePackages').value='1';await camera()};
- $('clearMobileData').onclick=()=>{if(!confirm('Delete all SnapDish pantry data, scan history, barcode cache and preferences from this device? This cannot be undone.'))return;for(const key of Object.keys(localStorage))if(key.startsWith('snapdish-'))localStorage.removeItem(key);location.hash='home';location.reload()};
+ $('clearMobileData').onclick=()=>{if(!confirm('Delete all local SnapDish pantry data, scan history, barcode cache and preferences? This does not delete your Firebase identity; use Delete AI identity first if desired. This cannot be undone.'))return;for(const key of Object.keys(localStorage))if(key.startsWith('snapdish-'))localStorage.removeItem(key);location.hash='home';location.reload()};
 }
