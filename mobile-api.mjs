@@ -1,5 +1,5 @@
 import {lookupBarcode} from './product.mjs';
-import {findLocalRecipes,browseLocalRecipes} from './recipes.mjs';
+import {findLocalRecipes,browseLocalRecipes,weeklyLocalRecipes} from './recipes.mjs';
 import {createOnlineRecipes} from './online-recipes.mjs';
 const result=(status,data)=>({ok:status>=200&&status<300,status,json:async()=>data});
 export function createMobileApi({request=globalThis.fetch?.bind(globalThis)}={}){
@@ -8,6 +8,7 @@ export function createMobileApi({request=globalThis.fetch?.bind(globalThis)}={})
  try{
  const b=options.body?JSON.parse(options.body):{};
  if(path==='/api/status')return result(200,{mode:'demo',cloudEnabled:false});
+ if(path==='/api/weekly-local')return result(200,weeklyLocalRecipes(b));
  if(path==='/api/plan')return result(200,findLocalRecipes(b));
  if(path==='/api/online-recipes'){try{return result(200,await browseOnline(b))}catch(e){const local=browseLocalRecipes(b);return result(200,{...local,sourceProvider:'Offline fallback',fallbackReason:String(e.message||'Online source unavailable').slice(0,200)})}}
  if(path==='/api/grocery'&&b.action==='lookup')return result(200,await lookupBarcode(b.code,request));
