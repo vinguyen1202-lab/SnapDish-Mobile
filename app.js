@@ -830,11 +830,44 @@ function loadReceiptEngine(){
  }).catch(e=>{receiptEnginePromise=null;throw e});
  return receiptEnginePromise;
 }
-async function receiptOCR(file,progress,engineLoader=loadReceiptEngine){
+async function prepareReceiptImage(file){
+ if(typeof createImageBitmap!=='function'||typeof document==='undefined'||!file||typeof file!=='object')return file;
+ let bitmap;
+ try{
+  bitmap=await createImageBitmap(file,{imageOrientation:'from-image'});
+  const scale=Math.min(2,2600/Math.max(bitmap.width,bitmap.height));
+  const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});if(!ctx)return file;
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+  const data=ctx.getImageData(0,0,canvas.width,canvas.height),hist=new Uint32Array(256);
+  for(let i=0;i<data.data.length;i+=4){const gray=Math.round(.299*data.data[i]+.587*data.data[i+1]+.114*data.data[i+2]);hist[gray]++;data.data[i]=data.data[i+1]=data.data[i+2]=gray;}
+  const n=canvas.width*canvas.height;let lo=0,hi=255,sum=0;
+  while(lo<255&&(sum+=hist[lo])<n*.02)lo++;sum=0;while(hi>0&&(sum+=hist[hi])<n*.02)hi--;
+  if(hi-lo>30){for(let i=0;i<data.data.length;i+=4){const v=Math.max(0,Math.min(255,Math.round((data.data[i]-lo)*255/(hi-lo))));data.data[i]=data.data[i+1]=data.data[i+2]=v;}}
+  ctx.putImageData(data,0,0);return await new Promise(resolve=>canvas.toBlob(b=>resolve(b||file),'image/png'));
+ }catch{return file}finally{bitmap?.close()}
+}
+function receiptQuality(text,confidence){
+ const result=parseReceiptText(text);
+ const readable=result.items.filter(i=>! /[^a-z0-9\s&'’.,()\/+%-]/i.test(i.name)&&/[a-z]{2}/i.test(i.name));
+ return {ok:readable.length>0&&readable.length===result.items.length&&!(Number.isFinite(confidence)&&confidence<55),count:readable.length};
+}
+async function receiptOCR(file,progress,engineLoader=loadReceiptEngine,qualityReport=()=>{}){
  const engine=await engineLoader();let worker,expired=false,timer;
  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(Error('Recognition timed out. Retake a smaller photo or paste receipt text.'))},120000)});
  try{const initializing=engine.createWorker('eng',1,{workerPath:'https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/worker.min.js',logger:m=>{if(m.status==='recognizing text')progress('Reading receipt: '+Math.round((m.progress||0)*100)+'%');else progress('Preparing on-device recognition...')}}).then(async w=>{if(expired){await w.terminate();throw Error('Recognition timed out.')}return w});worker=await Promise.race([initializing,timeout]);
-  const result=await Promise.race([worker.recognize(file),timeout]);return String(result?.data?.text||'').slice(0,30000);
+  const prepared=await prepareReceiptImage(file);
+  if(worker.setParameters)await worker.setParameters({tessedit_pageseg_mode:'6',preserve_interword_spaces:'1'});
+  let result=await Promise.race([worker.recognize(prepared),timeout]);
+  const read=r=>String(r?.data?.text||'').slice(0,30000);
+  if(!receiptQuality(read(result),result?.data?.confidence).ok&&worker.setParameters){
+   progress('Trying a second reading method...');
+   await worker.setParameters({tessedit_pageseg_mode:'11'});
+   const retry=await Promise.race([worker.recognize(file),timeout]);
+   const a=receiptQuality(read(result),result?.data?.confidence),b=receiptQuality(read(retry),retry?.data?.confidence);
+   if((b.ok&&!a.ok)||(b.ok===a.ok&&b.count>a.count))result=retry;
+  }
+  qualityReport(result?.data?.confidence);return read(result);
  }finally{clearTimeout(timer);if(worker)await worker.terminate()}
 }
 function receiptReviewFields(c){
@@ -860,6 +893,37 @@ async function identifyReceiptWithAI(items,endpoint,accessCode,request=window.fe
  const r=await request(url,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+accessCode},body:JSON.stringify({items:lines}),signal:AbortSignal.timeout(60000)});
  const d=await r.json();if(!r.ok)throw Error(String(d.error||'AI identification unavailable.').slice(0,180));return mergeReceiptSuggestions(items,d.items);
 }
+// The exact JPEG shown in the crop preview is the only image sent. Re-encoding
+// on a canvas removes original photo metadata. The full original stays local.
+async function loadReceiptPhoto(file){
+ if(!file||file.size>15*1024*1024||(file.type&&!file.type.startsWith('image/')))throw Error('Choose an image under 15 MB.');
+ const url=URL.createObjectURL(file);
+ try{
+  const image=new window.Image();image.src=url;
+  await image.decode();
+  if(!image.naturalWidth||!image.naturalHeight)throw Error('Image is unreadable.');
+  return image;
+ }finally{URL.revokeObjectURL(url)}
+}
+function renderReceiptCrop(image,edges){
+ const [left,top,right,bottom]=edges.map(Number);
+ if(edges.some(n=>!Number.isFinite(Number(n))||Number(n)<0||Number(n)>80)||left+right>=90||top+bottom>=90)throw Error('Leave enough of the receipt to read.');
+ const w=image.naturalWidth,h=image.naturalHeight,x=Math.round(w*left/100),y=Math.round(h*top/100);
+ const cw=w-x-Math.round(w*right/100),ch=h-y-Math.round(h*bottom/100);
+ if(cw<40||ch<40)throw Error('Crop is too small.');
+ const canvas=document.createElement('canvas'),scale=Math.min(1,3200/Math.max(cw,ch));canvas.width=Math.round(cw*scale);canvas.height=Math.round(ch*scale);
+ const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,x,y,cw,ch,0,0,canvas.width,canvas.height);
+ let data;for(const quality of [.9,.8,.65,.5]){data=canvas.toDataURL('image/jpeg',quality);if(data.startsWith('data:image/jpeg;base64,')&&data.length<Math.ceil(2*1024*1024/3)*4)return data}
+ throw Error('Crop is too large. Narrow the image to the product list or use the local reader.');
+}
+async function identifyReceiptPhoto(dataURL,access,request=window.fetch.bind(window)){
+ if(!dataURL?.startsWith('data:image/jpeg;base64,')||access.length<24)throw Error('Approved crop and AI connection required.');
+ const r=await request('https://snapdish-receipt-ai.onrender.com/identify-image',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+access},body:JSON.stringify({mimeType:'image/jpeg',image:dataURL.slice('data:image/jpeg;base64,'.length),consent:true}),signal:AbortSignal.timeout(90000)});
+ const d=await r.json();if(!r.ok)throw Error(String(d.error||'Gemini image recognition unavailable.').slice(0,180));
+ if(!Array.isArray(d.items))throw Error('Invalid image result.');
+ const safe=x=>typeof x==='string'&&x.trim().length>=2&&x.length<=80&&!(/[\r\n@]|\d{4,}|https?:|\b(?:payment|credit|debit|visa|account|phone|address|member|total|tax)\b/i).test(x);
+ return d.items.slice(0,30).filter(i=>i&&safe(i.name)&&safe(i.printed)&&['high','medium','low'].includes(i.confidence)).map(i=>({name:i.confidence==='low'?i.printed:i.name,quantity:null,unit:'',receiptOriginal:i.printed,receiptAI:{name:i.name,confidence:i.confidence,reason:'Read directly from the cropped photo. Compare with your purchase.'}}));
+}
 async function testReceiptAIConnection(endpoint,accessCode,request=window.fetch.bind(window)){
  const url=receiptAIEndpoint(endpoint);if(!url||accessCode.length<24)throw Error('Check the HTTPS Render URL and enter your private beta access code (at least 24 characters).');
  let r;try{r=await request(url.replace(/\/identify$/,'/connect'),{method:'POST',headers:{Authorization:'Bearer '+accessCode},signal:AbortSignal.timeout(60000)})}catch{throw Error('Cannot reach the AI service. Check your internet connection and try again; the free server may be waking up.')}
@@ -883,7 +947,7 @@ function setupReceiptScanner(){
  const trusted=read(key,null);
  endpoint.value=read('snapdish-receipt-ai-endpoint-v12','')||official;
  if(trusted?.service===official&&typeof trusted.code==='string'&&trusted.code.length>=24){endpoint.value=official;code.value=trusted.code;remember.checked=true}
- let connectionAttempt=0,parsing=false;
+ let connectionAttempt=0,parsing=false,receiptNeedsCorrection=false;
  const resetConnection=()=>{connectionAttempt++;connect.disabled=false;showConnection('Not connected. Open AI connection settings to connect. Standard recognition is available.');};
  endpoint.oninput=()=>{dropSaved();remember.checked=false;code.value='';resetConnection()};
  code.oninput=()=>{dropSaved();resetConnection()};
@@ -913,11 +977,29 @@ function setupReceiptScanner(){
   signOut.onclick=async()=>{signOut.disabled=true;try{await cloud.signOut()}catch{cloudStatus.textContent='Could not sign out. Try again.'}finally{signOut.disabled=false}};
   cloud.initialize();
  }else if(remember.checked&&code.value)connect.onclick();
- input.onchange=()=>{if(!parsing){raw.value='';date.value='';status('receiptStatus','Photo selected. Tap Read receipt with Gemini AI.')}};
- raw.oninput=()=>{date.value=parseReceiptText(raw.value).purchaseDate;if(raw.value.trim())input.value='';status('receiptStatus','Text updated. Tap Read receipt with Gemini AI.')};
+ const cropPanel=$('receiptCropPanel'),cropPreview=$('receiptCropPreview'),cropConsent=$('receiptCropConsent'),localOnly=$('receiptLocalOnly'),edges=['receiptCropLeft','receiptCropTop','receiptCropRight','receiptCropBottom'].map($);
+ let cropImage=null,cropData='',photoAttempt=0;
+ const supportsCrop=typeof window.Image==='function'&&typeof URL.createObjectURL==='function';
+ function resetCrop(){photoAttempt++;cropImage=null;cropData='';cropConsent.checked=false;cropPreview.removeAttribute?.('src');cropPanel.hidden=true;}
+ function updateCrop(){
+  cropConsent.checked=false;cropData='';cropPreview.removeAttribute?.('src');if(!cropImage)return;
+  try{cropData=renderReceiptCrop(cropImage,edges.map(e=>e.value));cropPreview.src=cropData;status('receiptStatus','Review this exact crop. Remove any personal or payment details before approving.')}
+  catch(e){status('receiptStatus',e.message)}
+ }
+ for(const edge of edges)edge.oninput=updateCrop;
+ localOnly.onchange=()=>{cropPanel.hidden=localOnly.checked||!cropImage;cropConsent.checked=false;scan.textContent=localOnly.checked?'Read receipt on this device':'Read receipt with Gemini AI';};
+ input.onchange=async()=>{
+  if(parsing)return;resetCrop();receiptNeedsCorrection=false;raw.value='';date.value='';
+  if(!input.files[0])return;
+  if(!supportsCrop){status('receiptStatus','Photo selected. Tap Read receipt with Gemini AI.');return}
+  const attempt=photoAttempt;status('receiptStatus','Preparing a private crop preview...');
+  try{const image=await loadReceiptPhoto(input.files[0]);if(attempt!==photoAttempt)return;cropImage=image;for(const edge of edges)edge.value='0';cropPanel.hidden=localOnly.checked;updateCrop();if(localOnly.checked)status('receiptStatus','Photo selected for local recognition.');}
+  catch(e){if(attempt===photoAttempt)status('receiptStatus','Could not open this photo for cropping. Retake as a JPEG or choose the local reader.');}
+ };
+ raw.oninput=()=>{receiptNeedsCorrection=false;date.value=parseReceiptText(raw.value).purchaseDate;if(raw.value.trim()){input.value='';resetCrop()}status('receiptStatus','Text updated. Tap Read receipt with Gemini AI.')};
  function createReceiptCandidates(items,purchase,aiUsed=false,prefix=''){
   const proposals=items.map(i=>({...i,purchase_date:purchase,recorded:day(),location:'Grocery receipt',confidence:'low',visual_evidence:aiUsed?'AI-assisted receipt candidate - confirm actual product':'Receipt text candidate - verify on package',selected:false}));
-  const skipped=mergeScanInbox(proposals);drawCandidates();stats();raw.value='';date.value='';input.value='';
+  const skipped=mergeScanInbox(proposals);drawCandidates();stats();raw.value='';date.value='';input.value='';resetCrop();
   status('receiptStatus',prefix+(items.length-skipped)+' proposed item(s)'+(aiUsed?' with AI assistance':' using standard recognition')+'. '+skipped+' duplicate/full inbox entries skipped. Review product names, date and amounts below before approving.');
   select.hidden=!candidates.some(c=>c.location==='Grocery receipt');
  }
@@ -927,7 +1009,21 @@ function setupReceiptScanner(){
   if(!raw.value.trim()&&f&&(f.size>15*1024*1024||f.type&&!f.type.startsWith('image/')))return status('receiptStatus','Choose a receipt photo under 15 MB, not a document.');
   parsing=true;busy=true;controls();scan.disabled=input.disabled=raw.disabled=date.disabled=true;
   try{
-   if(!raw.value.trim()&&f){status('receiptStatus','Reading receipt photo on your device...');raw.value=await receiptOCR(f,m=>status('receiptStatus',m));date.value=parseReceiptText(raw.value).purchaseDate}
+   if(!raw.value.trim()&&f&&supportsCrop&&!localOnly.checked){
+    if(!cropData||!cropConsent.checked)return status('receiptStatus','Crop and review the photo, then check the permission box before reading.');
+    const approvedCrop=cropData;
+    status('receiptStatus','Connecting to Gemini image recognition...');
+    let access='';try{access=await cloud?.getToken()||''}catch{}
+    if(!access&&receiptAIEndpoint(endpoint.value)===official+'/identify')access=code.value;
+    if(access.length<24)return status('receiptStatus','AI is not connected. Retry the connection or use the local reader.');
+    if(approvedCrop!==cropData||!cropConsent.checked||localOnly.checked)return status('receiptStatus','Crop changed. Review and approve it again.');
+    status('receiptStatus','Gemini is reading your approved crop...');
+    try{const items=await identifyReceiptPhoto(approvedCrop,access);if(!items.length)return status('receiptStatus','No legible grocery products found. Try a clearer crop or the local reader.');createReceiptCandidates(items,validDay(date.value)&&date.value<=day()?date.value:'',true,'Gemini image recognition: ');return}
+    catch(e){status('receiptStatus','Image recognition unavailable: '+e.message+' Retry or use the local reader.');return}
+    finally{cropConsent.checked=false}
+   }
+   if(!raw.value.trim()&&f){status('receiptStatus','Reading receipt photo on your device...');let confidence;raw.value=await receiptOCR(f,m=>status('receiptStatus',m),loadReceiptEngine,c=>{confidence=c});date.value=parseReceiptText(raw.value).purchaseDate;receiptNeedsCorrection=!receiptQuality(raw.value,confidence).ok;}
+   if(receiptNeedsCorrection){raw.closest?.('details')?.setAttribute('open','');return status('receiptStatus','The photo was not readable enough. Nothing was sent to Gemini or added to your pantry. Retake a close, straight photo in good light, or correct the extracted text below and try again.');}
    if(!raw.value.trim())return status('receiptStatus','No readable text. Retake in good light or paste receipt text.');
    const result=parseReceiptText(raw.value),purchase=validDay(date.value)&&date.value<=day()?date.value:'';
    if(!result.items.length)return status('receiptStatus','No item lines found. Try a clearer photo or paste text with printed prices.');
@@ -936,7 +1032,8 @@ function setupReceiptScanner(){
    if(cloud){try{status('receiptStatus','Connecting to AI receipt service…');const session=await cloud.getToken();if(session){service=official;access=session;publicAuth=true}}catch{}}
    
    let prefix='';
-   if(!receiptAIEndpoint(service)||access.length<24){settings.open=true;prefix='AI not connected. ';}
+   if(localOnly.checked){prefix='Local recognition only. ';}
+   else if(!receiptAIEndpoint(service)||access.length<24){settings.open=true;prefix='AI not connected. ';}
    else if(!lines.length){prefix='No product fragments could safely be shared. ';}
    else if(!confirm('Use Gemini to identify these product-name fragments? Google may use free-tier requests to improve products. No photo, date, price or quantities are sent. Check for personal information. Cancel uses standard recognition instead.\n\n'+lines.map(l=>l.text).join('\n'))){prefix='AI sharing declined. ';}
    else {
