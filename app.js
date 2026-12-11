@@ -328,23 +328,33 @@ mealPlan=mealPlan.filter(m=>m&&validDay(m.date)&&typeof m.title==='string'&&Arra
 if(!shoppingChecked||typeof shoppingChecked!=='object'||Array.isArray(shoppingChecked))shoppingChecked={};
 function visiblePlan(){return mealPlan.filter(m=>m.date>=$('planStart').value&&m.date<=addDays($('planStart').value,6))}
 function persistPlan(){shoppingChecked={};store('snapdish-shopping-v6',shoppingChecked);const ok=persistKitchen(pantry,mealPlan,usageLog);drawPlanner();status('plannerStatus',ok?'Meal plan updated. Shopping checklist recalculated.':'Updated for this session only; browser storage unavailable.')}
+let latestPlannedId='';
 function addToPlan(m,selectedDate,portions,ratio){
- if(!validDay(selectedDate)||selectedDate<day()){status('plannerStatus','Choose today or a future cooking date.');return false}
- if(mealPlan.length>=100){status('plannerStatus','Plan limit reached. Remove older meals.');return false}
+ if(!validDay(selectedDate)||selectedDate<day())return {error:'Choose today or a future cooking date.'};
+ const existing=mealPlan.find(p=>!p.cooked&&p.date===selectedDate&&p.title===m.title&&p.source===(m.source||'')&&p.portions===portions);
+ if(existing)return {entry:existing,already:true};
+ if(mealPlan.length>=100)return {error:'Plan limit reached. Remove older meals.'};
  const id=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,9);
- mealPlan.push({id,date:selectedDate,title:m.title,portions,ingredients:m.ingredients.map(i=>({name:i.name,quantity:scaleQuantity(i.quantity,ratio)})),instructions:m.instructions||'',steps:m.steps||[],source:m.source||'',cuisine:m.cuisine||'Local recipe'});
- if(selectedDate<$('planStart').value||selectedDate>addDays($('planStart').value,6))$('planStart').value=selectedDate;
- persistPlan();return true
+ const entry={id,date:selectedDate,title:m.title,portions,ingredients:m.ingredients.map(i=>({name:i.name,quantity:scaleQuantity(i.quantity,ratio)})),instructions:m.instructions||'',steps:m.steps||[],source:m.source||'',cuisine:m.cuisine||'Local recipe'};
+ const next=[...mealPlan,entry];
+ if(!persistKitchen(pantry,next,usageLog))return {error:'Browser storage is unavailable. Your meal was not saved. Please try again.'};
+ mealPlan=next;shoppingChecked={};store('snapdish-shopping-v6',shoppingChecked);
+ return {entry,already:false};
 }
 function planAddControl(m,base,target){
  const wrap=el('div',undefined,'plan-add'),date=el('input'),btn=el('button','Add to meal plan','secondary'),note=el('p','','muted');
- date.type='date';date.min=day();date.value=$('planStart').value>=day()?$('planStart').value:day();btn.type='button';
+ date.type='date';date.min=day();date.value=$('planStart').value>=day()?$('planStart').value:day();btn.type='button';note.setAttribute('role','status');
  btn.onclick=()=>{
+  if(btn.disabled)return;
   const b=Number(base.value),t=Number(target.value),valid=Number.isInteger(b)&&b>=1&&b<=24&&Number.isInteger(t)&&t>=1&&t<=24;
-  if(!valid&&base.value!==''){note.textContent='Enter valid servings from 1 to 24.';return}
-  if(!valid&&base.readOnly){note.textContent='Enter valid servings from 1 to 24.';return}
-  if(addToPlan(m,date.value,valid?t:null,valid?t/b:1))note.textContent=valid?'Added '+t+' serving(s) to your meal plan.':'Added original quantities; serving yield unknown.';
-  else note.textContent='Could not add: choose a valid date or remove an older plan entry.';
+  if(!valid&&(base.value!==''||base.readOnly)){note.textContent='Enter valid servings from 1 to 24.';return}
+  btn.disabled=true;
+  const result=addToPlan(m,date.value,valid?t:null,valid?t/b:1);
+  btn.disabled=false;
+  if(result.error){note.textContent=result.error;return}
+  latestPlannedId=result.entry.id;$('planStart').value=result.entry.date;store('snapdish-plan-start-v12',result.entry.date);
+  const message=(result.already?'Already in your meal plan: ':'Meal added successfully: ')+result.entry.title+' — '+(result.entry.portions?result.entry.portions+' servings':'original quantities')+' on '+result.entry.date+'.';
+  note.textContent=message;status('plannerStatus',message);navigate('planner');
  };
  wrap.append(field('Plan for date',date),btn,note);return wrap
 }
@@ -400,11 +410,11 @@ function drawPlanner(){
  m.ingredients.forEach(i=>list.append(el('li',i.quantity+' - '+i.name)));det.append(el('summary','Recipe details'),list);
  if(m.steps?.length){const steps=el('ol');m.steps.forEach(s=>steps.append(el('li',s)));det.append(steps)}else if(m.instructions)det.append(el('p',m.instructions,'source-instructions'));
  if(m.source)det.append(onlineLink('Recipe source',m.source));det.append(el('p','Check original cooking measures, storage history and safe preparation.','muted'));
- entry.append(el('h4',m.title),el('p',m.portions?m.portions+' servings':'Original quantities (yield unknown)','recipe-meta'),det,m.cooked?el('p','Cooked on '+m.cooked,'priority-mark'):cookControl(m),remove);col.append(entry)}
+ if(m.id===latestPlannedId){entry.className='plan-entry newly-planned';entry.append(el('p','Just selected','priority-mark'));}entry.append(el('h4',m.title),el('p',m.portions?m.portions+' servings':'Original quantities (yield unknown)','recipe-meta'),det,m.cooked?el('p','Cooked on '+m.cooked,'priority-mark'):cookControl(m),remove);col.append(entry)}
  box.append(col)}
  drawShopping();drawRestock()
 }
-$('planStart').value=day();$('planStart').onchange=drawPlanner;$('todayPlan').onclick=()=>{$('planStart').value=day();drawPlanner()};
+const savedPlanStart=read('snapdish-plan-start-v12','');$('planStart').value=validDay(savedPlanStart)&&savedPlanStart>=day()?savedPlanStart:day();$('planStart').onchange=()=>{store('snapdish-plan-start-v12',$('planStart').value);latestPlannedId='';status('plannerStatus','');drawPlanner()};$('todayPlan').onclick=()=>{$('planStart').value=day();store('snapdish-plan-start-v12',day());latestPlannedId='';status('plannerStatus','');drawPlanner()};
 $('uncheckShopping').onclick=()=>{shoppingChecked={};store('snapdish-shopping-v6',shoppingChecked);drawShopping()};
 $('exportShopping').onclick=()=>{const groups=buildShopping(visiblePlan());const restock=restockItems().filter(i=>restockChecked.includes(nameKey(i.name)));const lines=['SnapDish shopping list - '+$('planStart').value,'Check actual stock, quantities, and food storage.','','BUY OR REVIEW',...groups.filter(g=>g.needsReview).map(g=>(shoppingChecked[listKey(g)]?'[x] ':'[ ] ')+(g.excluded?'REVIEW EXCLUSION: ':'')+g.name+' - '+g.total+' | '+g.quantityStatus),'','OPTIONAL RESTOCK',...restock.map(i=>'[ ] '+i.name+' (verify needed quantity)'),'','CHECK PANTRY QUANTITIES',...groups.filter(g=>!g.needsReview).map(g=>(shoppingChecked[listKey(g)]?'[x] ':'[ ] ')+(g.excluded?'REVIEW EXCLUSION: ':'')+g.name+' - '+g.total+' | '+g.quantityStatus)];const url=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/plain'})),a=el('a');a.href=url;a.download='snapdish-shopping-list.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
 const unitOptions=[['','Choose unit'],['each','Each / count'],['g','Grams (g)'],['kg','Kilograms (kg)'],['oz','Ounces (oz)'],['lb','Pounds (lb)'],['ml','Milliliters (mL)'],['l','Liters (L)'],['cup','Cups'],['tbsp','Tablespoons'],['tsp','Teaspoons'],['clove','Cloves'],['can','Cans'],['bunch','Bunches'],['slice','Slices'],['package','Packages']];

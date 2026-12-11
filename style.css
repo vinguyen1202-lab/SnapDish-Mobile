@@ -27,3 +27,6 @@
 html{background:#f2f6ee}body{padding-top:env(safe-area-inset-top);overscroll-behavior-y:contain}main{padding-bottom:calc(86px + env(safe-area-inset-bottom))!important}input:not([type=checkbox]),select,textarea{font-size:16px}button,.app-nav a{min-height:44px}footer{overflow-wrap:anywhere}footer a{color:#245b42}#mobileBatchProgress{margin:8px 0}#mobileSkip{margin-top:8px}@media(max-width:520px){.stats article{min-width:0}.app-nav a{min-height:52px}.recipe-toolbar>div{max-width:none}}
 
 .recipe-embed{width:100%;min-height:540px;border:1px solid var(--line);border-radius:10px;margin:12px 0;background:white}.online-meal .secondary{margin-top:12px}.online-meal>img{object-fit:cover}
+
+/* v0.12.2: mobile meal planning feedback and date sizing */
+.plan-add input[type=date],#planStart{box-sizing:border-box;min-width:0;max-width:100%;width:100%}.newly-planned{border:2px solid #367255!important;background:#eff6e9!important;border-radius:12px;padding:12px}.newly-planned .priority-mark{margin:0 0 6px}#plannerStatus:not(:empty){padding:12px;background:#e8f3e2;color:#245b42;border:1px solid #b9d5b1;border-radius:10px;font-weight:650;margin:12px 0}
