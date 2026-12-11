@@ -130,12 +130,13 @@ $('clear').onclick=()=>{if(confirm('Clear the draft? Your saved pantry changes o
 $('pantryFilter').onchange=()=>drawDraft(false);
 $('confirm').onchange=controls;
 $('save').onclick=()=>{
+ if(busy||!$('confirm').checked)return;
  const clean=draft.map(i=>evaluateStorage({...i,name:i.name.trim()}));
  if(clean.some(i=>!validQuantity(i)))return status('pantryStatus','Enter a nonnegative quantity with a unit, or leave it unknown.');
  if(clean.some(i=>!i.name||i.name.length>80||/[\x00-\x1f]/.test(i.name))||new Set(clean.map(i=>nameKey(i.name))).size!==clean.length)return status('pantryStatus','Enter unique, valid ingredient names.');
  if(!commitInventory(clean,mealPlan,usageLog,{archiveRemoved:true}))return status('pantryStatus','Browser storage unavailable; pantry was not saved.');
  cacheConfirmedProducts(pantry);
- draft=pantry.map(i=>({...i}));drawDraft(false);editingPantry=false;store('snapdish-pending-draft-v8',null);resetRecipes();resetOnline();drawPlanner();drawInsights();status('pantryStatus','Confirmed pantry saved in this browser.');selectRecipeMode('online');stats();$('meals').replaceChildren(el('p','Pantry confirmed! Select Find recipes below.','muted'));$('mealCount').textContent='0';if(eligiblePantry().length)navigate('recipes');else status('pantryStatus','Saved. Review at least one ingredient and save again to unlock pantry-based recipes.');
+ draft=pantry.map(i=>({...i}));editingPantry=false;store('snapdish-pending-draft-v8',null);$('confirm').checked=false;drawDraft(false);resetRecipes();resetOnline();drawPlanner();drawInsights();status('pantryStatus','Pantry changes saved on this device.');selectRecipeMode('online');stats();$('recipeSaveNotice').hidden=false;updateRecipeSaveNotice();navigate('recipes');
 };
 function providerChanged(){$('provider').value='demo';status('privacy','Offline curated recipe mode. AI photo and receipt recognition are not included in this mobile prototype.');controls()}
 $('provider').onchange=()=>{if($('provider').value==='claude'&&(!cloud||!confirm('Enable paid cloud requests for this session?')))$('provider').value='demo';providerChanged()};
@@ -174,7 +175,14 @@ function eligiblePantry(){
  const exclusions=$('restrictions').value.split(',').map(nameKey).filter(Boolean);
  return pantry.filter(i=>(!i.hold&&i.quantity!==0&&(!i.date||i.date>day()))&&!exclusions.some(x=>nameKey(i.name).includes(x)));
 }
+function updateRecipeSaveNotice(){
+ const ready=eligiblePantry().length,held=pantry.filter(i=>pantryState(i)==='review').length;
+ if(!ready)$('recommendPantry').checked=false;
+ $('recipeSaveText').textContent=pantry.length+' active ingredient(s) saved. '+ready+' available for recipe matching. '+(held?held+' still need storage review. ':'')+(ready?'Choose a cuisine or enable pantry recommendations below.':'You can browse online recipes now; review storage details before using saved ingredients for pantry matching.');
+ $('recipeSaveReview').hidden=!held;
+}
 function drawCoverage(){
+ updateRecipeSaveNotice();
  const eligible=eligiblePantry(),used=new Set(recipeCollection.flatMap(m=>m.ingredients.map(i=>nameKey(i.name))));
  const chips=$('pantryChips');chips.replaceChildren();
  for(const i of eligible){const matched=used.has(nameKey(i.name));chips.append(el('span',(matched?'Used: ':'')+i.name,matched?'chip covered':'chip'))}
@@ -505,7 +513,7 @@ function showScreen(id){
  if(typeof window!=='undefined')window.scrollTo(0,0);
  if(id==='analytics'||id==='home')drawInsights();if(id==='pantry'||id==='home')drawLifecycle();if(id==='planner')drawPlanner();if(isQueue&&typeof window!=='undefined')$('dueInventory').scrollIntoView({behavior:'smooth',block:'start'});
 }
-function navigate(id){if(typeof window!=='undefined'){if(window.location.hash!=='#'+id)window.location.hash=id;else showScreen(id)}else showScreen(id)}
+function navigate(id){if(typeof window!=='undefined'){if(window.location.hash!=='#'+id)window.location.hash=id;showScreen(id)}else showScreen(id)}
 function selectRecipeMode(mode){$('localMode').hidden=mode!=='local';$('onlineMode').hidden=mode!=='online';$('tabLocal').setAttribute('aria-pressed',String(mode==='local'));$('tabOnline').setAttribute('aria-pressed',String(mode==='online'))}
 function setupNav(){ $('tabLocal').onclick=()=>selectRecipeMode('local');$('tabOnline').onclick=()=>selectRecipeMode('online');selectRecipeMode('online');if(typeof window!=='undefined'){window.addEventListener('hashchange',()=>showScreen(window.location.hash.slice(1)));showScreen(window.location.hash.slice(1)||'home')}else showScreen('home') }
 function saveScanInbox(){
