@@ -873,7 +873,7 @@ async function testReceiptAIConnection(endpoint,accessCode,request=window.fetch.
 function setupReceiptScanner(){
  const input=$('receiptPhoto'),raw=$('receiptText'),date=$('receiptDate'),scan=$('scanReceipt'),select=$('selectReceiptCandidates'),endpoint=$('receiptAIEndpoint'),code=$('receiptAICode');
  const connect=$('testReceiptAIConnection'),connection=$('receiptAIConnectionStatus'),feedback=$('receiptAIConnectionFeedback'),remember=$('receiptAIRemember'),forget=$('forgetReceiptAIConnection'),settings=$('receiptAISettings');
- const official='https://snapdish-receipt-ai.onrender.com',key='snapdish-receipt-ai-trusted-v13';
+ const official='https://snapdish-receipt-ai.onrender.com',key='snapdish-receipt-ai-trusted-v13',cloud=window.snapDishCloudAuth;
  const showConnection=(message,state='idle')=>{
   for(const target of [connection,feedback]){target.textContent=message;target.className='ai-connection-status '+state}
   connect.textContent=state==='pending'?'Connecting…':state==='success'?'Connected — Test again':'Connect & Test';
@@ -900,7 +900,19 @@ function setupReceiptScanner(){
   finally{if(attempt===connectionAttempt)connect.disabled=false}
  };
  forget.onclick=()=>{dropSaved();remember.checked=false;code.value='';resetConnection();showConnection('Disconnected. Saved access code removed from this device.');};
- if(remember.checked&&code.value)connect.onclick();
+ if(cloud){
+  const account=$('receiptAccount'),cloudStatus=$('cloudAuthStatus'),retry=$('cloudAuthRetry'),google=$('cloudGoogleSignIn'),signOut=$('cloudSignOut');
+  account.hidden=false;
+  cloud.subscribe(state=>{
+   cloudStatus.textContent=state.message;retry.hidden=state.mode!=='error';google.hidden=!state.guest;signOut.hidden=!state.member;
+   settings.hidden=state.enabled;connection.hidden=state.enabled;
+   if(state.mode==='beta'&&remember.checked&&code.value)connect.onclick();
+  });
+  retry.onclick=()=>cloud.retry();
+  google.onclick=async()=>{google.disabled=true;try{await cloud.signInGoogle()}catch(e){cloudStatus.textContent=e.message}finally{google.disabled=false}};
+  signOut.onclick=async()=>{signOut.disabled=true;try{await cloud.signOut()}catch{cloudStatus.textContent='Could not sign out. Try again.'}finally{signOut.disabled=false}};
+  cloud.initialize();
+ }else if(remember.checked&&code.value)connect.onclick();
  input.onchange=()=>{if(!parsing){raw.value='';date.value='';status('receiptStatus','Photo selected. Tap Read receipt with Gemini AI.')}};
  raw.oninput=()=>{date.value=parseReceiptText(raw.value).purchaseDate;if(raw.value.trim())input.value='';status('receiptStatus','Text updated. Tap Read receipt with Gemini AI.')};
  function createReceiptCandidates(items,purchase,aiUsed=false,prefix=''){
@@ -919,15 +931,18 @@ function setupReceiptScanner(){
    if(!raw.value.trim())return status('receiptStatus','No readable text. Retake in good light or paste receipt text.');
    const result=parseReceiptText(raw.value),purchase=validDay(date.value)&&date.value<=day()?date.value:'';
    if(!result.items.length)return status('receiptStatus','No item lines found. Try a clearer photo or paste text with printed prices.');
-   const service=endpoint.value,access=code.value,attempt=connectionAttempt,lines=aiReceiptLines(result.items);
+   const lines=aiReceiptLines(result.items),attempt=connectionAttempt;
+   let service=endpoint.value,access=code.value,publicAuth=false;
+   if(cloud){try{status('receiptStatus','Connecting to AI receipt service…');const session=await cloud.getToken();if(session){service=official;access=session;publicAuth=true}}catch{}}
+   
    let prefix='';
    if(!receiptAIEndpoint(service)||access.length<24){settings.open=true;prefix='AI not connected. ';}
    else if(!lines.length){prefix='No product fragments could safely be shared. ';}
    else if(!confirm('Use Gemini to identify these product-name fragments? Google may use free-tier requests to improve products. No photo, date, price or quantities are sent. Check for personal information. Cancel uses standard recognition instead.\n\n'+lines.map(l=>l.text).join('\n'))){prefix='AI sharing declined. ';}
    else {
     status('receiptStatus','Gemini is identifying grocery items. This may take a minute...');
-    try{const items=await identifyReceiptWithAI(result.items,service,access);if(attempt===connectionAttempt){persistTrusted(service,access);showConnection('Connected! Gemini returned receipt suggestions.','success')}createReceiptCandidates(items,purchase,true);return}
-    catch(e){if(attempt===connectionAttempt){showConnection(e.message,'error');if(e.message.includes('Invalid beta access code')){dropSaved();remember.checked=false}}prefix='AI unavailable: '+e.message+' '}
+    try{const items=await identifyReceiptWithAI(result.items,service,access);if(!publicAuth&&attempt===connectionAttempt){persistTrusted(service,access);showConnection('Connected! Gemini returned receipt suggestions.','success')}createReceiptCandidates(items,purchase,true);return}
+    catch(e){if(!publicAuth&&attempt===connectionAttempt){showConnection(e.message,'error');if(e.message.includes('Invalid beta access code')){dropSaved();remember.checked=false}}prefix='AI unavailable: '+e.message+' '}
    }
    createReceiptCandidates(result.items,purchase,false,prefix);
   }catch(e){status('receiptStatus','Could not read the image. '+e.message+' You can paste or type receipt text instead.')}

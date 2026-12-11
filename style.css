@@ -44,3 +44,5 @@ html{background:#f2f6ee}body{padding-top:env(safe-area-inset-top);overscroll-beh
 .receipt-remember{display:flex;align-items:flex-start;gap:10px;margin:12px 0;line-height:1.4}.receipt-remember input[type=checkbox]{width:20px;height:20px;flex:none;margin:0}#scanReceipt{width:100%;margin-top:12px}#forgetReceiptAIConnection{margin-top:8px}
 
 #receiptAIConnectionFeedback{margin:8px 0 12px;overflow-wrap:anywhere}#testReceiptAIConnection[aria-busy=true]{opacity:1;background:#406b55;color:#fff;cursor:wait}
+
+.receipt-account{border:1px solid var(--line);border-radius:12px;padding:12px;background:#f4f7f1;margin:12px 0}.receipt-account .actions{gap:8px}.receipt-account p{margin:4px 0 8px}
