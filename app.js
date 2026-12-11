@@ -841,28 +841,58 @@ function receiptReviewFields(c){
  const wrap=el('div',undefined,'receipt-review-fields'),date=el('input'),qty=el('input'),unit=selectOptions(unitOptions,c.unit||'');
  date.type='date';date.max=day();date.value=c.purchase_date||'';qty.type='number';qty.min='0.000001';qty.max='100000';qty.step='any';qty.value=c.quantity??'';qty.placeholder='Unknown';
  function update(){c.purchase_date=validDay(date.value)&&date.value<=day()?date.value:'';const value=Number(qty.value);c.quantity=qty.value!==''&&Number.isFinite(value)&&value>0&&value<=100000&&unit.value?value:null;c.unit=c.quantity===null?'':unit.value;saveScanInbox()}
- date.onchange=qty.oninput=unit.onchange=update;wrap.append(field('Purchase date (verify or leave blank)',date),field('Quantity (verify or leave blank)',qty),field('Unit',unit),el('p','Receipt abbreviations and quantities may be wrong. Compare with the actual products.','muted'));return wrap;
+ date.onchange=qty.oninput=unit.onchange=update;if(c.receiptAI){wrap.append(el('p','Printed receipt: '+c.receiptOriginal,'muted'),el('p','AI suggestion: '+c.receiptAI.name+' ('+c.receiptAI.confidence+' confidence; not a verified product)','notice'),el('p',c.receiptAI.reason,'muted'));}wrap.append(field('Purchase date (verify or leave blank)',date),field('Quantity (verify or leave blank)',qty),field('Unit',unit),el('p','Receipt abbreviations and quantities may be wrong. Compare with the actual products.','muted'));return wrap;
+}
+// Cloud AI is opt-in. This endpoint accepts only product fragments, not photos or full receipts.
+function receiptAIEndpoint(value){
+ try{const u=new URL(value.trim());if(u.protocol!=='https:'||!u.hostname.endsWith('.onrender.com')||u.username||u.password||u.port||u.search||u.hash||!['/',''].includes(u.pathname))return '';return u.origin+'/identify'}catch{return ''}
+}
+function aiReceiptLines(items){
+ return items.map((i,id)=>({id,text:i.name})).filter(x=>x.text.length<=80&&!/\d{4,}|[\r\n@]|https?:|\b(?:payment|credit|debit|visa|mastercard|amex|account|authorization|auth|approval|transaction|receipt|register|cashier|terminal|membership|loyalty|reward|subtotal|total|tax|change|cash|tender|phone|address|email|www|http)\b/i.test(x.text));
+}
+function mergeReceiptSuggestions(items,output){
+ const suggestions=new Map((Array.isArray(output)?output:[]).filter(s=>s&&Number.isInteger(s.id)&&s.id>=0&&s.id<items.length&&typeof s.name==='string'&&s.name.trim().length>0&&s.name.length<=80&&!/[\r\n@]|\d{4,}/.test(s.name)&&['high','medium','low'].includes(s.confidence)&&typeof s.reason==='string').map(s=>[s.id,s]));
+ return items.map((i,id)=>{const suggestion=suggestions.get(id);return suggestion?{...i,name:suggestion.confidence==='low'?i.name:suggestion.name.trim(),receiptOriginal:i.name,receiptAI:{name:suggestion.name.trim(),confidence:suggestion.confidence,reason:suggestion.reason.slice(0,160)}}:i});
+}
+async function identifyReceiptWithAI(items,endpoint,accessCode,request=window.fetch.bind(window)){
+ const url=receiptAIEndpoint(endpoint);if(!url||accessCode.length<24)throw Error('Enter the configured HTTPS Render service URL and beta access code.');
+ const lines=aiReceiptLines(items);if(!lines.length)throw Error('No product fragments can be shared. Use standard recognition.');
+ const r=await request(url,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+accessCode},body:JSON.stringify({items:lines}),signal:AbortSignal.timeout(60000)});
+ const d=await r.json();if(!r.ok)throw Error(String(d.error||'AI identification unavailable.').slice(0,180));return mergeReceiptSuggestions(items,d.items);
 }
 function setupReceiptScanner(){
- const input=$('receiptPhoto'),raw=$('receiptText'),date=$('receiptDate'),scan=$('scanReceipt'),parse=$('parseReceiptText'),select=$('selectReceiptCandidates');
+ const input=$('receiptPhoto'),raw=$('receiptText'),date=$('receiptDate'),scan=$('scanReceipt'),parse=$('parseReceiptText'),select=$('selectReceiptCandidates'),ai=$('identifyReceiptAI'),endpoint=$('receiptAIEndpoint'),code=$('receiptAICode');
+ endpoint.value=read('snapdish-receipt-ai-endpoint-v12','');endpoint.onchange=()=>{if(receiptAIEndpoint(endpoint.value))store('snapdish-receipt-ai-endpoint-v12',endpoint.value)};
  let parsing=false;
  input.onchange=()=>{if(!parsing){raw.value='';date.value='';status('receiptStatus','Photo selected. Tap Read receipt.')}};
  scan.onclick=async()=>{
   if(parsing||busy)return;const f=input.files[0];if(!f||f.size>15*1024*1024)return status('receiptStatus','Choose a receipt photo under 15 MB.');
   if(f.type&&!f.type.startsWith('image/'))return status('receiptStatus','Choose a photo, not a document.');
-  parsing=true;busy=true;controls();scan.disabled=parse.disabled=input.disabled=true;status('receiptStatus','Loading local OCR engine (first scan may take a minute)...');
+  parsing=true;busy=true;controls();scan.disabled=parse.disabled=ai.disabled=input.disabled=true;status('receiptStatus','Loading local OCR engine (first scan may take a minute)...');
   try{const text=await receiptOCR(f,m=>status('receiptStatus',m));raw.value=text;date.value=parseReceiptText(text).purchaseDate;status('receiptStatus',text.trim()?'Receipt read. Verify the extracted date and tap Find grocery items.':'No readable text. Retake in good light or paste receipt text.')}
   catch(e){status('receiptStatus','Could not read the image. '+e.message+' You can paste or type receipt text below.')}
-  finally{parsing=false;busy=false;scan.disabled=parse.disabled=input.disabled=false;controls()}
+  finally{parsing=false;busy=false;scan.disabled=parse.disabled=ai.disabled=input.disabled=false;controls()}
  };
  raw.oninput=()=>{date.value=parseReceiptText(raw.value).purchaseDate;status('receiptStatus','Text updated. Verify the purchase date, then find grocery items.')};
+ function createReceiptCandidates(items,purchase,aiUsed=false){
+  const proposals=items.map(i=>({...i,purchase_date:purchase,recorded:day(),location:'Grocery receipt',confidence:'low',visual_evidence:aiUsed?'AI-assisted receipt candidate - confirm actual product':'Receipt text candidate - verify on package',selected:false}));
+  const skipped=mergeScanInbox(proposals);drawCandidates();stats();raw.value='';date.value='';input.value='';
+  status('receiptStatus',(items.length-skipped)+' proposed item(s)'+(aiUsed?' with AI assistance':'')+'. '+skipped+' duplicate/full inbox entries skipped. Review product names, date and amounts below before approving.');
+  select.hidden=!candidates.some(c=>c.location==='Grocery receipt');
+ }
  parse.onclick=()=>{
   if(parsing||busy)return;const result=parseReceiptText(raw.value);const purchase=validDay(date.value)&&date.value<=day()?date.value:'';
   if(!result.items.length)return status('receiptStatus','No item lines found. Try a clearer photo, or paste one item per line followed by its printed price (e.g. EGGS 4.99).');
-  const items=result.items.map(i=>({...i,purchase_date:purchase,recorded:day(),location:'Grocery receipt',confidence:'low',visual_evidence:'Receipt text candidate — verify on package',selected:false}));
-  const skipped=mergeScanInbox(items);drawCandidates();stats();raw.value='';date.value='';input.value='';
-  status('receiptStatus',(items.length-skipped)+' proposed item(s). '+skipped+' duplicate/full inbox entries skipped. Review product names, date and amounts below before approving.');
-  select.hidden=!candidates.some(c=>c.location==='Grocery receipt');
+  createReceiptCandidates(result.items,purchase);
+ };
+ ai.onclick=async()=>{
+  if(parsing||busy)return;const result=parseReceiptText(raw.value),purchase=validDay(date.value)&&date.value<=day()?date.value:'';
+  if(!result.items.length)return status('receiptStatus','Read or paste a receipt first.');
+  if(!receiptAIEndpoint(endpoint.value)||code.value.length<24)return status('receiptStatus','AI service not connected. Open AI settings and enter the configured service URL and beta access code. Standard recognition remains available.');
+  const lines=aiReceiptLines(result.items);if(!lines.length)return status('receiptStatus','No product fragments can safely be shared. Use standard recognition.');
+  if(!confirm('Send only these product-name fragments to Gemini for identification? Google may use free-tier requests to improve its products. No photo, date, price or quantities are sent. Check the list for personal information.\n\n'+lines.map(l=>l.text).join('\n')))return;
+  parsing=true;busy=true;controls();scan.disabled=parse.disabled=ai.disabled=input.disabled=true;status('receiptStatus','Gemini is interpreting product names. This may take a minute...');
+  try{const items=await identifyReceiptWithAI(result.items,endpoint.value,code.value);createReceiptCandidates(items,purchase,true)}catch(e){status('receiptStatus',e.message+' Your original text is still here. Tap Find grocery items to use standard recognition.')}finally{parsing=false;busy=false;scan.disabled=parse.disabled=ai.disabled=input.disabled=false;controls()}
  };
  select.onclick=()=>{for(const c of candidates)if(c.location==='Grocery receipt')c.selected=true;drawCandidates();status('receiptStatus','Receipt items selected. Deselect any incorrect item before adding to pantry review.')};
 }
