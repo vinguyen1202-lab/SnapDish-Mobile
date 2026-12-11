@@ -147,7 +147,7 @@ function drawPantryOverview(){
  $('pantryOverviewCount').textContent=pantry.length+' saved | '+pending.length+' awaiting save';
  if(!rows.length)box.append(el('p','No active groceries yet. Scan a receipt or add an ingredient.','muted'));
  for(const entry of rows){const i=entry.i,d=pantryDateSummary(i),row=el('div',undefined,'pantry-overview-row'),head=el('div',undefined,'pantry-overview-head'),state=el('span',entry.saved?(pantryState(i)==='review'?'Saved - review needed':'Saved'):'Pending save','pantry-pill '+(entry.saved&&pantryState(i)==='ready'?'ready':'review'));
- head.append(el('strong',i.name),state);row.append(head,el('p',d.text,'pantry-date '+d.kind),el('p',i.quantity==null?'Quantity unknown':i.quantity+' '+(i.unit||''),'muted'));
+ head.append(el('strong',i.name),state);row.append(head,el('p',d.text,'pantry-date '+d.kind),el('p',inventoryQuantityText(i,'Quantity unknown'),'muted'));
  const edit=el('button','Review item','subtle');edit.type='button';edit.onclick=()=>{const found=draft.find(x=>x.id===i.id);if(!found)return status('pantryStatus','This saved item is removed in your pending draft. Save or revert the draft first.');$('pantryFilter').value='all';openPantryName=found.name;drawDraft(false);$('inventory').scrollIntoView({behavior:'smooth',block:'start'});};row.append(edit);box.append(row);}
 }
 function pantryState(i){return i.quantity===0?'empty':i.hold||(i.date&&i.date<=day())?'review':'ready'}
@@ -160,14 +160,15 @@ function drawDraft(markDirty=true){
  draft.forEach((i,n)=>{
   if(filter!=='all'&&(filter==='soon'?!(pantryState(i)==='ready'&&i.date&&i.date<=addDays(day(),3)):pantryState(i)!==filter))return;shown++;
   const row=el('details',undefined,'storage-row pantry-item'),name=el('input'),remove=el('button','Remove','subtle'),header=el('summary'),displayName=el('span',i.name,'pantry-name'),qtyText=el('span','','pantry-quantity'),pill=el('span','','pantry-pill');
-  function refreshHeader(){const state=pantryState(i);displayName.textContent=i.name||'Ingredient';qtyText.textContent=i.quantity==null||i.quantity===''?'Qty unknown':i.quantity+' '+(i.unit||'');pill.textContent=state==='review'?'Review':state==='empty'?'Out of stock':'Ready';pill.className='pantry-pill '+state}
+  function refreshHeader(){const state=pantryState(i);displayName.textContent=i.name||'Ingredient';qtyText.textContent=inventoryQuantityText(i,'Qty unknown');pill.textContent=state==='review'?'Review':state==='empty'?'Out of stock':'Ready';pill.className='pantry-pill '+state}
   refreshHeader();const thumbnail=productImage(i.product,'pantry-thumbnail');if(thumbnail)header.append(thumbnail);header.append(displayName,qtyText,pill);row.append(header);if(openPantryName&&i.name===openPantryName)row.open=true;
   name.value=i.name;name.maxLength=80;name.setAttribute('aria-label','Ingredient '+(n+1));name.oninput=()=>{i.name=name.value;if(i.product&&nameKey(i.name)!==nameKey(i.product.name))i.productConfirmed=false;invalidate();refreshHeader();dirty()};
   remove.type='button';remove.onclick=()=>{draft.splice(n,1);drawDraft();dirty()};
     let invalidate=()=>{};const top=el('div',undefined,'storage-top');top.append(field('Ingredient',name),remove);row.append(top);if(matchingProduct(i.barcode,i.product)){const product=el('details',undefined,'pantry-product');product.append(el('summary','Product details'),el('p',i.product.description||i.product.name),el('p',[i.product.brand,i.product.packageSize,'Barcode '+i.barcode].filter(Boolean).join(' | '),'muted'),productSourceLink('View catalog record','https://world.openfoodfacts.org/product/'+i.barcode));row.append(product)}
-  const qty=el('input'),unit=selectOptions(unitOptions,i.unit||'');qty.type='number';qty.min='0';qty.max='100000';qty.step='any';qty.placeholder='Unknown';qty.value=i.quantity??'';
-  const updateQty=()=>{i.quantity=qty.value===''?null:Number(qty.value);i.unit=unit.value;refreshHeader();dirty()};
-  qty.oninput=unit.onchange=updateQty;const quantities=el('div',undefined,'quantity-fields');quantities.append(field('Quantity on hand',qty),field('Unit',unit));row.append(quantities);
+  const qty=el('input'),unit=selectOptions(unitOptions,normalizeInventoryUnit(i.unit)||'');qty.type='number';qty.min='0';qty.max='100000';qty.step='any';qty.placeholder='Unknown';qty.value=i.quantity??i.quantityHint?.amount??'';
+  const qtyNotice=el('p','','muted');qtyNotice.setAttribute('role','status');const refreshQtyNotice=()=>{qtyNotice.textContent=!validQuantity(normalizeDraftQuantity(i))?'Invalid amount. Enter 0 to 100000 or tap Set quantity unknown.':qty.value!==''&&!normalizeInventoryUnit(unit.value)?(i.quantityHint?.unit?'Original unit: '+i.quantityHint.unit+'. ':'')+'No recognized unit: you can still save. The amount will remain unverified until you choose a unit.':'Quantity and unit are optional. Enter both only when known.'};refreshQtyNotice();
+  const updateQty=()=>{i.quantity=qty.value===''?null:Number(qty.value);i.unit=unit.value;delete i.quantityHint;refreshQtyNotice();refreshHeader();dirty()};
+  qty.oninput=unit.onchange=updateQty;const quantities=el('div',undefined,'quantity-fields');quantities.append(field('Quantity on hand',qty),field('Unit',unit));row.append(quantities,qtyNotice);const unknownQty=el('button','Set quantity unknown','subtle');unknownQty.type='button';unknownQty.onclick=()=>{qty.value='';unit.value='';updateQty()};row.append(unknownQty);
   const storage=el('details',undefined,'storage-details'),summary=el('summary',i.hold?'Storage details - review needed':i.date?'Storage review: '+i.date:'Storage details');storage.append(summary);row.append(storage);
   if(!i.basis){
     const date=el('input');date.type='date';date.value=i.date;date.oninput=()=>{i.date=date.value;refreshHeader();dirty()};
@@ -199,12 +200,12 @@ $('pantryFilter').onchange=()=>drawDraft(false);
 $('confirm').onchange=controls;
 $('save').onclick=()=>{
  if(busy||!$('confirm').checked)return;
- const clean=draft.map(i=>evaluateStorage({...i,name:i.name.trim()}));
- if(clean.some(i=>!validQuantity(i)))return status('pantryStatus','Enter a nonnegative quantity with a unit, or leave it unknown.');
+ const clean=draft.map(i=>evaluateStorage(normalizeDraftQuantity({...i,name:i.name.trim()})));
+ const invalid=clean.find(i=>!validQuantity(i));if(invalid){$('pantryFilter').value='all';openPantryName=invalid.name;drawDraft(false);const row=$('inventory').children[draft.findIndex(i=>i.id===invalid.id)];row?.scrollIntoView({behavior:'smooth',block:'start'});return status('pantryStatus',invalid.name+': enter a number from 0 to 100000, or tap Set quantity unknown.')}
  if(clean.some(i=>!i.name||i.name.length>80||/[\x00-\x1f]/.test(i.name))||new Set(clean.map(i=>nameKey(i.name))).size!==clean.length)return status('pantryStatus','Enter unique, valid ingredient names.');
  if(!commitInventory(clean,mealPlan,usageLog,{archiveRemoved:true}))return status('pantryStatus','Browser storage unavailable; pantry was not saved.');
  cacheConfirmedProducts(pantry);
- draft=pantry.map(i=>({...i}));editingPantry=false;store('snapdish-pending-draft-v8',null);$('confirm').checked=false;drawDraft(false);resetRecipes();resetOnline();drawPlanner();drawFavorites();drawInsights();status('pantryStatus','Pantry changes saved on this device.');selectRecipeMode('online');stats();$('recipeSaveNotice').hidden=false;updateRecipeSaveNotice();navigate('recipes');
+ draft=pantry.map(i=>({...i}));editingPantry=false;store('snapdish-pending-draft-v8',null);$('confirm').checked=false;drawDraft(false);resetRecipes();resetOnline();drawPlanner();drawFavorites();drawInsights();status('pantryStatus','Pantry changes saved on this device. '+quantityReviewNotice());selectRecipeMode('online');stats();$('recipeSaveNotice').hidden=false;updateRecipeSaveNotice();navigate('recipes');
 };
 function providerChanged(){$('provider').value='demo';status('privacy','Offline curated recipe mode. General food photo AI is not included; receipt text recognition is available in Scan.');controls()}
 $('provider').onchange=()=>{if($('provider').value==='claude'&&(!cloud||!confirm('Enable paid cloud requests for this session?')))$('provider').value='demo';providerChanged()};
@@ -222,7 +223,7 @@ $('approve').onclick=()=>{
  for(const c of candidates){if(!c.selected){remaining.push(c);continue}const name=c.name.trim();
  if(!name||/^Barcode \d+$/.test(name)||draft.length>=30){c.selected=false;remaining.push(c);continue}
  if(duplicateDraft(c)){duplicates++;c.selected=false;remaining.push(c);continue}
- const added={...newItem(name),recorded:c.purchase_date||c.recorded||scanRecorded};if(c.purchase_date){added.basis='purchase';added.verified=false}if(Number.isFinite(c.quantity)&&c.quantity>0&&c.unit){added.quantity=c.quantity;added.unit=c.unit}if(c.barcode){added.barcode=c.barcode;const suggestion=storageSuggestion(name,c.product);added.storageType=suggestion.type;added.storageLocation=suggestion.location;if(suggestion.location==='freezer'||suggestion.location==='pantry')added.basis='manual';if(matchingProduct(c.barcode,c.product)){added.product=c.product;added.productConfirmed=nameKey(name)===nameKey(c.product.name);added.productVerifiedAt=c.productCachedAt||Date.now()}}draft.push(added);count++;
+ const added={...newItem(name),recorded:c.purchase_date||c.recorded||scanRecorded};if(c.purchase_date){added.basis='purchase';added.verified=false}if(c.quantity!=null&&c.quantity!==''){Object.assign(added,normalizeDraftQuantity({quantity:c.quantity,unit:c.unit}))}if(c.barcode){added.barcode=c.barcode;const suggestion=storageSuggestion(name,c.product);added.storageType=suggestion.type;added.storageLocation=suggestion.location;if(suggestion.location==='freezer'||suggestion.location==='pantry')added.basis='manual';if(matchingProduct(c.barcode,c.product)){added.product=c.product;added.productConfirmed=nameKey(name)===nameKey(c.product.name);added.productVerifiedAt=c.productCachedAt||Date.now()}}draft.push(added);count++;
  }
  if(!store('snapdish-pending-draft-v8',draft)){drawDraft();status('scanStatus','Could not persist pending pantry review. Scan memory retained.');return}candidates=remaining;saveScanInbox();$('pantryFilter').value='all';drawDraft();drawCandidates();
  status('scanStatus',count+' ingredient(s) moved to pantry review. '+(duplicates?duplicates+' already in pantry; use the quantity update in scan review or dismiss the duplicate. ':'')+'Confirm dates and save before recipe use.');
@@ -246,7 +247,7 @@ function eligiblePantry(){
 function updateRecipeSaveNotice(){
  const ready=eligiblePantry().length,held=pantry.filter(i=>pantryState(i)==='review').length;
  if(!ready)$('recommendPantry').checked=false;
- $('recipeSaveText').textContent=pantry.length+' active ingredient(s) saved. '+ready+' available for recipe matching. '+(held?held+' still need storage review. ':'')+(ready?'Choose a cuisine or enable pantry recommendations below.':'You can browse online recipes now; review storage details before using saved ingredients for pantry matching.');
+ $('recipeSaveText').textContent=pantry.length+' active ingredient(s) saved. '+ready+' available for recipe matching. '+(held?held+' still need storage review. ':'')+quantityReviewNotice()+(ready?'Choose a cuisine or enable pantry recommendations below.':'You can browse online recipes now; review storage details before using saved ingredients for pantry matching.');
  $('recipeSaveReview').hidden=!held;
 }
 function drawCoverage(){
@@ -637,10 +638,15 @@ $('showShopping').onclick=()=>{const panel=$('shoppingPanel');panel.open=true;pa
 $('uncheckShopping').onclick=()=>{shoppingChecked={};store('snapdish-shopping-v6',shoppingChecked);drawShopping()};
 $('exportShopping').onclick=()=>{const groups=buildShopping(visiblePlan()),restock=restockItems().filter(i=>restockChecked.includes(nameKey(i.name)));const text=shoppingListText(groups,restock,planningWeek());const url=URL.createObjectURL(new Blob([text],{type:'text/plain'})),a=el('a');a.href=url;a.download='snapdish-shopping-list.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
 
-const unitOptions=[['','Choose unit'],['each','Each / count'],['g','Grams (g)'],['kg','Kilograms (kg)'],['oz','Ounces (oz)'],['lb','Pounds (lb)'],['ml','Milliliters (mL)'],['l','Liters (L)'],['cup','Cups'],['tbsp','Tablespoons'],['tsp','Teaspoons'],['clove','Cloves'],['can','Cans'],['bunch','Bunches'],['slice','Slices'],['package','Packages']];
+const unitOptions=[['','Unknown / choose unit'],['each','Each / count'],['g','Grams (g)'],['kg','Kilograms (kg)'],['oz','Ounces (oz)'],['lb','Pounds (lb)'],['ml','Milliliters (mL)'],['l','Liters (L)'],['cup','Cups'],['tbsp','Tablespoons'],['tsp','Teaspoons'],['clove','Cloves'],['can','Cans'],['bunch','Bunches'],['slice','Slices'],['package','Packages']];
 function validQuantity(i){return i.quantity==null||i.quantity===''||(typeof i.quantity==='number'&&Number.isFinite(i.quantity)&&i.quantity>=0&&i.quantity<=100000&&unitOptions.some(([v])=>v&&v===i.unit))}
 function roundAmount(n){return Math.round(n*1e6)/1e6}
-function unitNorm(u){const k=String(u||'').trim().toLowerCase();return ({'':'each',count:'each',each:'each',piece:'each',pieces:'each',gram:'g',grams:'g',kg:'kg',kilogram:'kg',kilograms:'kg',g:'g',ounce:'oz',ounces:'oz',oz:'oz',pound:'lb',pounds:'lb',lb:'lb',lbs:'lb',ml:'ml',milliliter:'ml',milliliters:'ml',liter:'l',liters:'l',l:'l',cup:'cup',cups:'cup',tbsp:'tbsp',tablespoon:'tbsp',tablespoons:'tbsp',tsp:'tsp',teaspoon:'tsp',teaspoons:'tsp',clove:'clove',cloves:'clove',can:'can',cans:'can',bunch:'bunch',bunches:'bunch',slice:'slice',slices:'slice',package:'package',packages:'package'})[k]||null}
+function unitNorm(u){const k=String(u||'').trim().toLowerCase();return ({'':'each',count:'each',each:'each',piece:'each',pieces:'each',ea:'each',pc:'each',pcs:'each',gram:'g',grams:'g',kg:'kg',kilogram:'kg',kilograms:'kg',g:'g',ounce:'oz',ounces:'oz',oz:'oz',pound:'lb',pounds:'lb',lb:'lb',lbs:'lb',ml:'ml',milliliter:'ml',milliliters:'ml',liter:'l',liters:'l',l:'l',cup:'cup',cups:'cup',tbsp:'tbsp',tablespoon:'tbsp',tablespoons:'tbsp',tsp:'tsp',teaspoon:'tsp',teaspoons:'tsp',clove:'clove',cloves:'clove',can:'can',cans:'can',bunch:'bunch',bunches:'bunch',slice:'slice',slices:'slice',package:'package',packages:'package',pkg:'package',pkgs:'package',pack:'package',packs:'package'})[k]||null}
+function normalizeInventoryUnit(raw){const k=String(raw??'').trim();if(!k)return '';const unit=unitNorm(k);return unitOptions.some(([v])=>v&&v===unit)?unit:''}
+// Never infer a unit or treat an unverified amount as measured stock.
+function normalizeDraftQuantity(item){const i={...item};if(i.quantity==null||String(i.quantity).trim()===''){i.quantity=null;i.unit='';return i}const q=typeof i.quantity==='string'&&/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(i.quantity.trim())?Number(i.quantity):i.quantity;if(typeof q!=='number'||!Number.isFinite(q)||q<0||q>100000)return i;const unit=normalizeInventoryUnit(i.unit);if(!unit){i.quantityHint={amount:q,unit:String(i.unit??'').slice(0,40)};i.quantity=null;i.unit='';return i}i.quantity=q;i.unit=unit;delete i.quantityHint;return i}
+function inventoryQuantityText(i,unknown){if(i.quantityHint||!knownStock(i))return unknown+(i.quantityHint||i.quantity!=null&&i.quantity!==''?' - review amount':'');return i.quantity+' '+i.unit}
+function quantityReviewNotice(){const count=pantry.filter(i=>i.quantityHint).length;return count?count+' ingredient(s) saved with unverified amounts. Confirm their units later for quantity tracking. ':''}
 function convertAmount(value,from,to){const a=unitNorm(from),b=unitNorm(to);if(!a||!b)return null;if(a===b)return value;const scale={g:1,kg:1000,oz:28.349523125,lb:453.59237,ml:1,l:1000};const sameMass=['g','kg','oz','lb'].includes(a)&&['g','kg','oz','lb'].includes(b);const sameVolume=['ml','l'].includes(a)&&['ml','l'].includes(b);return sameMass||sameVolume?value*scale[a]/scale[b]:null}
 function knownStock(i){return validQuantity(i)&&i.quantity!=null&&i.quantity!==''&&!!i.unit}
 function needInUnit(quantity,unit){const part=amountParts(quantity);if(!part||!Number.isFinite(part.amount)||part.amount<0)return null;return convertAmount(part.amount,part.unit,unit)}
@@ -892,7 +898,7 @@ function updateDuplicate(c,existing,total,unit){
  if(!candidates.includes(c)||!draft.includes(existing)||duplicateDraft(c)!==existing)return 'Item changed. Review again.';
  if(existing.barcode&&c.barcode&&barcodeKey(existing.barcode)!==barcodeKey(c.barcode))return 'Different barcodes. Rename the proposed item or review separately.';
  if(!Number.isFinite(total)||total<=0||!validQuantity({quantity:total,unit}))return 'Enter a positive total with a valid unit.';
- const next={...existing,quantity:total,unit,hold:true,verified:false};
+ const next={...existing,quantity:total,unit,hold:true,verified:false};delete next.quantityHint;
  if(!next.basis){Object.assign(next,newItem(existing.name),{id:existing.id,quantity:total,unit,recorded:existing.recorded||day()});delete next.sample}
  // Keep an existing review deadline as a cap, never extend it through a restock.
  if(existing.date&&(!next.labelDate||existing.date<next.labelDate))next.labelDate=existing.date;
@@ -1116,10 +1122,10 @@ async function receiptOCR(file,progress,engineLoader=loadReceiptEngine,qualityRe
  }finally{clearTimeout(timer);if(worker)await worker.terminate()}
 }
 function receiptReviewFields(c){
- const wrap=el('div',undefined,'receipt-review-fields'),date=el('input'),qty=el('input'),unit=selectOptions(unitOptions,c.unit||'');
+ const wrap=el('div',undefined,'receipt-review-fields'),date=el('input'),qty=el('input'),unit=selectOptions(unitOptions,normalizeInventoryUnit(c.unit)||'');
  date.type='date';date.max=day();date.value=c.purchase_date||'';qty.type='number';qty.min='0.000001';qty.max='100000';qty.step='any';qty.value=c.quantity??'';qty.placeholder='Unknown';
- function update(){c.purchase_date=validDay(date.value)&&date.value<=day()?date.value:'';const value=Number(qty.value);c.quantity=qty.value!==''&&Number.isFinite(value)&&value>0&&value<=100000&&unit.value?value:null;c.unit=c.quantity===null?'':unit.value;saveScanInbox()}
- date.onchange=qty.oninput=unit.onchange=update;if(c.receiptAI){wrap.append(el('p','Printed receipt: '+c.receiptOriginal,'muted'),el('p','AI suggestion: '+c.receiptAI.name+' ('+c.receiptAI.confidence+' confidence; not a verified product)','notice'),el('p',c.receiptAI.reason,'muted'));}wrap.append(field('Purchase date (verify or leave blank)',date),field('Quantity (verify or leave blank)',qty),field('Unit',unit),el('p','Receipt abbreviations and quantities may be wrong. Compare with the actual products.','muted'));return wrap;
+ function update(){const value=Number(qty.value);c.quantity=qty.value!==''&&Number.isFinite(value)&&value>0&&value<=100000?value:null;c.unit=c.quantity===null?'':unit.value;saveScanInbox()}
+ date.onchange=()=>{c.purchase_date=validDay(date.value)&&date.value<=day()?date.value:'';saveScanInbox()};qty.oninput=unit.onchange=update;if(c.receiptAI){wrap.append(el('p','Printed receipt: '+c.receiptOriginal,'muted'),el('p','AI suggestion: '+c.receiptAI.name+' ('+c.receiptAI.confidence+' confidence; not a verified product)','notice'),el('p',c.receiptAI.reason,'muted'));}wrap.append(field('Purchase date (verify or leave blank)',date),field('Quantity (verify or leave blank)',qty),field('Unit',unit),el('p','Receipt abbreviations and quantities may be wrong. Compare with the actual products. If the unit is unknown, you can still save; the amount stays unverified.','muted'));return wrap;
 }
 // Cloud AI is opt-in. This endpoint accepts only product fragments, not photos or full receipts.
 function receiptAIEndpoint(value){
