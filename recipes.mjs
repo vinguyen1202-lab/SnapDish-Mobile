@@ -29,3 +29,16 @@ export function browseLocalRecipes(b){
  const recipes=library.filter(r=>(cuisine==='Any'||r.cuisine===cuisine)&&(!query||normalize(r.title).includes(query))&&!excluded(r,b.restrictions||'')).map(r=>adapt(r,stock)).sort((a,b)=>b.matched-a.matched||a.missing-b.missing);
  const page=Number(b.page)||1;return {recipes:recipes.slice((page-1)*12,page*12),page,total:recipes.length,hasMore:page*12<recipes.length,partialFailures:0};
 }
+
+ // A packaged salmon product is not assumed to be raw or ready to eat. Only the exact
+ // confirmed product is used; the package governs preparation and storage.
+ export function weeklyLocalRecipes(b){
+  const restriction=typeof b.restrictions==='string'?b.restrictions:'', stock=inventory(b.inventory||[],restriction);
+  const packaged=stock.filter(i=>/\bblackened\s+(?:atlantic\s+)?salmon\b/i.test(i.name));
+  const extra=packaged.flatMap(({name})=>[
+   R('Blackened salmon rice bowl','American',10,20,[[name,'2 portions'],['rice','1 cup'],['spinach','2 cups']],['Check the salmon label, storage history and use-by date. Prepare the exact packaged salmon according to its label; do not assume it is ready to eat. If raw, cook to 145°F (63°C) internally.','Cook the rice in water according to its package. Wash spinach and wilt in a pan with a little water.','Divide the rice and spinach into two bowls and add the prepared salmon. Serve promptly.']),
+   R('Blackened salmon and cucumber salad','American',10,15,[[name,'2 portions'],['cucumber','1 each'],['lemon','1 each']],['Check the salmon label and storage history. Prepare it according to its label; if raw, cook to 145°F (63°C) internally.','Wash and slice cucumber. Wash and cut lemon.','Divide the cucumber and prepared salmon into two servings, squeeze lemon over the top and serve promptly.'])
+  ]);
+  const cuisine=b.cuisine||'Any';
+  return {recipes:[...extra.map(r=>({...r,packageSpecific:true})),...library].filter(r=>(cuisine==='Any'||r.cuisine===cuisine)&&!excluded(r,restriction)).map(r=>adapt(r,stock)).sort((a,b)=>b.matched-a.matched||a.missing-b.missing),sourceProvider:'Offline fallback'};
+ }
